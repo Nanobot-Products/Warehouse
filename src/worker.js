@@ -25,6 +25,10 @@ const DEFAULT_SETTINGS = {
   mezzanine_start_floor: "6",
   default_unit: "pcs",
   numbering_direction: "rtl",
+  fifo_mode: "strict",         // strict | warn | off
+  rotation_policy: "fifo",     // fifo | fefo
+  currency_symbol: "₹",
+  slow_moving_days: "60",
 };
 
 let _initialized = false;
@@ -35,6 +39,71 @@ function nowIso() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+function todayIso() {
+  return nowIso().slice(0, 10);
+}
+
+function calcAgeDays(dateStr) {
+  const s = String(dateStr || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return 0;
+  const then = Date.parse(`${s}T00:00:00Z`);
+  const today = Date.parse(`${todayIso()}T00:00:00Z`);
+  if (!Number.isFinite(then) || !Number.isFinite(today)) return 0;
+  return Math.max(0, Math.round((today - then) / 86400000));
+}
+
+function dateDaysAgo(days) {
+  const d = new Date(Date.now() - days * 86400000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+function itemGroupKey(name, sku) {
+  return `${String(name || "").trim().toLowerCase()}||${String(sku || "").trim().toLowerCase()}`;
+}
+
+function effectiveReceivedDate(row) {
+  const r = String(row.received_date || "").trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(r)) return r;
+  return String(row.created_at || "").slice(0, 10) || todayIso();
+}
+
+function fifoCompare(a, b, policy = "fifo") {
+  if (policy === "fefo") {
+    const ea = String(a.expiry_date || "").trim().slice(0, 10);
+    const eb = String(b.expiry_date || "").trim().slice(0, 10);
+    const validA = /^\d{4}-\d{2}-\d{2}$/.test(ea);
+    const validB = /^\d{4}-\d{2}-\d{2}$/.test(eb);
+    if (validA && validB && ea !== eb) return ea < eb ? -1 : 1;
+    if (validA !== validB) return validA ? -1 : 1; // Expiring stock picks before non-expiring
+  }
+  const da = effectiveReceivedDate(a);
+  const db = effectiveReceivedDate(b);
+  if (da !== db) return da < db ? -1 : 1;
+  const ca = String(a.created_at || "");
+  const cb = String(b.created_at || "");
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  return Number(a.id || 0) - Number(b.id || 0);
+}
+
+function round2(n) {
+  return Math.round(Number(n || 0) * 100) / 100;
+}
+
+function agingBucket(ageDays) {
+  const d = Number(ageDays || 0);
+  if (d <= 30) return "0-30";
+  if (d <= 60) return "31-60";
+  if (d <= 90) return "61-90";
+  return "90+";
+}
+
+function sanitizeDateInput(val, fallback = "") {
+  const s = String(val || "").trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return fallback || todayIso();
 }
 
 function normalizeCode(text) {
@@ -197,8 +266,8 @@ async function ensureInitialized(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, location_id INTEGER NOT NULL, item_name TEXT NOT NULL,
       sku TEXT DEFAULT '', category TEXT DEFAULT '', quantity REAL NOT NULL DEFAULT 0,
       unit TEXT DEFAULT 'pcs', min_stock REAL DEFAULT 0, batch_no TEXT DEFAULT '',
-      supplier TEXT DEFAULT '', expiry_date TEXT DEFAULT '', notes TEXT DEFAULT '',
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      supplier TEXT DEFAULT '', expiry_date TEXT DEFAULT '', received_date TEXT DEFAULT '',
+      unit_cost REAL DEFAULT 0, notes TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS movements (
@@ -213,6 +282,21 @@ async function ensureInitialized(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_loc_norm ON locations(norm_code)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_items_loc ON inventory_items(location_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_mov_created ON movements(created_at DESC)`),
+  ]);
+
+  // Safe FIFO upgrade for existing D1 databases (preserves all existing items)
+  const colInfo = await db.prepare("PRAGMA table_info(inventory_items)").all();
+  const colNames = new Set((colInfo.results || []).map((c) => c.name));
+  if (!colNames.has("received_date")) {
+    await db.prepare("ALTER TABLE inventory_items ADD COLUMN received_date TEXT DEFAULT ''").run();
+  }
+  if (!colNames.has("unit_cost")) {
+    await db.prepare("ALTER TABLE inventory_items ADD COLUMN unit_cost REAL DEFAULT 0").run();
+  }
+  await db.batch([
+    db.prepare("UPDATE inventory_items SET received_date = SUBSTR(created_at, 1, 10) WHERE received_date IS NULL OR TRIM(received_date) = ''"),
+    db.prepare("UPDATE inventory_items SET unit_cost = 0 WHERE unit_cost IS NULL"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_items_fifo ON inventory_items(received_date, created_at)"),
   ]);
 
   // Seed default settings + row configs
@@ -273,6 +357,11 @@ async function getSettings(db) {
   for (const r of results || []) data[r.key] = r.value;
   const n = parseInt(data.mezzanine_start_floor, 10);
   data.mezzanine_start_floor = Number.isFinite(n) ? Math.max(1, Math.min(10, n)) : 6;
+  const sm = parseInt(data.slow_moving_days, 10);
+  data.slow_moving_days = Number.isFinite(sm) ? Math.max(1, Math.min(3650, sm)) : 60;
+  if (!["strict", "warn", "off"].includes(data.fifo_mode)) data.fifo_mode = "strict";
+  if (!["fifo", "fefo"].includes(data.rotation_policy)) data.rotation_policy = "fifo";
+  if (!data.currency_symbol) data.currency_symbol = "₹";
   return data;
 }
 
@@ -354,6 +443,7 @@ async function handleOverview(db) {
     rowBlkAgg,
     catAgg,
     movAgg,
+    oldestAgg,
   ] = await db.batch([
     db.prepare("SELECT COUNT(*) AS v FROM locations"),
     db.prepare("SELECT COUNT(DISTINCT section_code) AS v FROM locations"),
@@ -373,6 +463,13 @@ async function handleOverview(db) {
     db.prepare(`SELECT COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') AS category, COUNT(*) AS records, COALESCE(SUM(quantity), 0) AS total_qty
                 FROM inventory_items GROUP BY 1 ORDER BY records DESC, total_qty DESC LIMIT 12`),
     db.prepare(`SELECT * FROM movements ORDER BY id DESC LIMIT 12`),
+    db.prepare(`SELECT i.id, i.item_name, i.sku, i.quantity, i.unit, i.batch_no,
+                       COALESCE(NULLIF(i.received_date, ''), SUBSTR(i.created_at, 1, 10)) AS received_date,
+                       l.location_code
+                FROM inventory_items i JOIN locations l ON l.id = i.location_id
+                WHERE i.quantity > 0
+                ORDER BY COALESCE(NULLIF(i.received_date, ''), SUBSTR(i.created_at, 1, 10)) ASC, i.created_at ASC, i.id ASC
+                LIMIT 8`),
   ]);
 
   const rowMap = new Map();
@@ -422,6 +519,10 @@ async function handleOverview(db) {
     rows: rowsStats,
     categories: (catAgg.results || []).map((c) => ({ ...c, total_qty: round3(c.total_qty) })),
     recent_movements: movAgg.results || [],
+    oldest_batches: (oldestAgg.results || []).map((b) => ({
+      ...b,
+      age_days: calcAgeDays(b.received_date),
+    })),
   };
 }
 
@@ -707,10 +808,43 @@ async function handleLocationDetail(db, locRef) {
       .bind(loc.id, loc.location_code),
   ]);
 
+  const slotItems = itemsRes.results || [];
+  // Enrich each slot item with FIFO rank & warning if an older batch exists elsewhere
+  const enrichedItems = [];
+  for (const it of slotItems) {
+    const recDate = effectiveReceivedDate(it);
+    const { results: peers } = await db
+      .prepare(
+        `SELECT i.id, i.quantity, i.batch_no, i.created_at,
+                COALESCE(NULLIF(i.received_date, ''), SUBSTR(i.created_at, 1, 10)) AS received_date,
+                l.location_code
+         FROM inventory_items i JOIN locations l ON l.id = i.location_id
+         WHERE LOWER(TRIM(i.item_name)) = LOWER(TRIM(?))
+           AND LOWER(TRIM(COALESCE(i.sku, ''))) = LOWER(TRIM(?))
+           AND i.quantity > 0`
+      )
+      .bind(it.item_name, it.sku || "")
+      .all();
+    const sorted = (peers || []).sort(fifoCompare);
+    const rankIdx = sorted.findIndex((p) => p.id === it.id);
+    const oldest = sorted[0] || null;
+    const hasOlder = oldest && oldest.id !== it.id && rankIdx > 0;
+    enrichedItems.push({
+      ...it,
+      received_date: recDate,
+      age_days: calcAgeDays(recDate),
+      fifo_rank: rankIdx >= 0 ? rankIdx + 1 : null,
+      fifo_total_batches: sorted.length,
+      older_location_code: hasOlder ? oldest.location_code : null,
+      older_received_date: hasOlder ? effectiveReceivedDate(oldest) : null,
+      older_qty: hasOlder ? oldest.quantity : null,
+    });
+  }
+
   return {
     ...loc,
     zone: loc.floor_no >= mezzStart ? "Mezzanine" : "Ground",
-    items: itemsRes.results || [],
+    items: enrichedItems,
     siblings: sibRes.results || [],
     history: histRes.results || [],
   };
@@ -765,6 +899,7 @@ async function handleItemsCatalog(db, sp) {
     g.locations_count += 1;
     const isLow = Number(r.min_stock || 0) > 0 && Number(r.quantity) <= Number(r.min_stock);
     if (isLow) g.low_stock = true;
+    const recDate = effectiveReceivedDate(r);
     g.placements.push({
       item_id: r.id,
       location_id: r.location_id,
@@ -780,8 +915,27 @@ async function handleItemsCatalog(db, sp) {
       min_stock: r.min_stock,
       batch_no: r.batch_no,
       supplier: r.supplier,
+      received_date: recDate,
+      created_at: r.created_at,
+      age_days: calcAgeDays(recDate),
       is_low: isLow,
     });
+  }
+
+  // Sort every item's placements in strict FIFO order (oldest batch first!)
+  for (const g of grouped.values()) {
+    g.placements.sort((a, b) => fifoCompare(
+      { received_date: a.received_date, created_at: a.created_at, id: a.item_id },
+      { received_date: b.received_date, created_at: b.created_at, id: b.item_id }
+    ));
+    let rank = 1;
+    for (const p of g.placements) {
+      p.fifo_rank = Number(p.quantity) > 0 ? rank++ : null;
+    }
+    const oldest = g.placements.find((p) => Number(p.quantity) > 0) || g.placements[0];
+    g.oldest_received_date = oldest ? oldest.received_date : "";
+    g.oldest_age_days = oldest ? oldest.age_days : 0;
+    g.oldest_location_code = oldest ? oldest.location_code : "";
   }
 
   return {
@@ -803,6 +957,8 @@ async function handleCreateItem(db, body) {
   const batchNo = String(body.batch_no || "").trim();
   const supplier = String(body.supplier || "").trim();
   const expiryDate = String(body.expiry_date || "").trim();
+  const receivedDate = sanitizeDateInput(body.received_date, todayIso());
+  const unitCost = Math.max(0, Number(body.unit_cost || 0) || 0);
   const notes = String(body.notes || "").trim();
   const operator = String(body.operator || "").trim();
   const reference = String(body.reference || "").trim();
@@ -812,10 +968,10 @@ async function handleCreateItem(db, body) {
     .prepare(
       `INSERT INTO inventory_items
         (location_id, item_name, sku, category, quantity, unit, min_stock,
-         batch_no, supplier, expiry_date, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         batch_no, supplier, expiry_date, received_date, unit_cost, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(loc.id, itemName, sku, category, qty, unit, minStock, batchNo, supplier, expiryDate, notes, ts, ts)
+    .bind(loc.id, itemName, sku, category, qty, unit, minStock, batchNo, supplier, expiryDate, receivedDate, unitCost, notes, ts, ts)
     .run();
 
   const itemId = res.meta?.last_row_id;
@@ -856,6 +1012,8 @@ async function handleUpdateItem(db, itemId, body) {
   const batchNo = String(body.batch_no ?? item.batch_no).trim();
   const supplier = String(body.supplier ?? item.supplier).trim();
   const expiryDate = String(body.expiry_date ?? item.expiry_date).trim();
+  const receivedDate = sanitizeDateInput(body.received_date, effectiveReceivedDate(item));
+  const unitCost = Math.max(0, Number(body.unit_cost ?? item.unit_cost ?? 0) || 0);
   const notes = String(body.notes ?? item.notes).trim();
   const oldQty = Number(item.quantity);
   const delta = qty - oldQty;
@@ -864,9 +1022,9 @@ async function handleUpdateItem(db, itemId, body) {
     db.prepare(
       `UPDATE inventory_items
        SET item_name=?, sku=?, category=?, quantity=?, unit=?, min_stock=?,
-           batch_no=?, supplier=?, expiry_date=?, notes=?, updated_at=?
+           batch_no=?, supplier=?, expiry_date=?, received_date=?, unit_cost=?, notes=?, updated_at=?
        WHERE id=?`
-    ).bind(itemName, sku, category, qty, unit, minStock, batchNo, supplier, expiryDate, notes, nowIso(), itemId),
+    ).bind(itemName, sku, category, qty, unit, minStock, batchNo, supplier, expiryDate, receivedDate, unitCost, notes, nowIso(), itemId),
     movementStmt(db, {
       location_id: item.location_id,
       location_code: item.location_code,
@@ -916,6 +1074,55 @@ async function handleAdjustItem(db, itemId, body) {
   }
 
   const removeIfZero = Boolean(body.remove_if_zero);
+  let refText = String(body.reference || "").trim();
+  let noteText = String(body.notes || "").trim();
+
+  // Operational FIFO enforcement on manual STOCK_OUT
+  if (action === "STOCK_OUT") {
+    const settings = await getSettings(db);
+    const fifoMode = settings.fifo_mode || "strict";
+    const policy = settings.rotation_policy || "fifo";
+    if (fifoMode !== "off") {
+      const { results: peers } = await db
+        .prepare(
+          `SELECT i.id, i.quantity, i.batch_no, i.created_at, i.expiry_date,
+                  COALESCE(NULLIF(i.received_date, ''), SUBSTR(i.created_at, 1, 10)) AS received_date,
+                  l.location_code
+           FROM inventory_items i JOIN locations l ON l.id = i.location_id
+           WHERE LOWER(TRIM(i.item_name)) = LOWER(TRIM(?))
+             AND LOWER(TRIM(COALESCE(i.sku, ''))) = LOWER(TRIM(?))
+             AND i.quantity > 0`
+        )
+        .bind(item.item_name, item.sku || "")
+        .all();
+      const sorted = (peers || []).sort((a, b) => fifoCompare(a, b, policy));
+      const oldest = sorted[0];
+      const rankIdx = sorted.findIndex((p) => p.id === item.id);
+      if (oldest && rankIdx > 0) {
+        const overrideAllowed = Boolean(body.override_fifo);
+        const overrideReason = String(body.override_reason || "").trim();
+        if (fifoMode === "strict" && (!overrideAllowed || !overrideReason)) {
+          return {
+            _status: 409,
+            error: `FIFO violation: older batch exists at ${oldest.location_code} (${effectiveReceivedDate(oldest)}, ${oldest.quantity} ${item.unit}). Use FIFO Dispatch or provide an override reason.`,
+            code: "FIFO_VIOLATION",
+            older_location_code: oldest.location_code,
+            older_received_date: effectiveReceivedDate(oldest),
+            older_expiry_date: oldest.expiry_date || "",
+            older_qty: oldest.quantity,
+            policy,
+          };
+        }
+        refText = refText ? `[FIFO OVERRIDE] ${refText}` : "[FIFO OVERRIDE]";
+        noteText = overrideReason
+          ? `Override reason: ${overrideReason} (Skipped ${oldest.location_code})`
+          : noteText || `Skipped older batch ${oldest.location_code}`;
+      } else {
+        refText = refText ? `[FIFO] ${refText}` : "[FIFO]";
+      }
+    }
+  }
+
   const writeStmt =
     newQty === 0 && removeIfZero
       ? db.prepare("DELETE FROM inventory_items WHERE id = ?").bind(itemId)
@@ -933,9 +1140,9 @@ async function handleAdjustItem(db, itemId, body) {
       qty_change: delta,
       qty_before: oldQty,
       qty_after: newQty,
-      reference: String(body.reference || "").trim(),
+      reference: refText,
       operator: String(body.operator || "").trim(),
-      notes: String(body.notes || "").trim(),
+      notes: noteText,
     }),
   ]);
 
@@ -977,11 +1184,12 @@ async function handleMoveItem(db, body) {
       db.prepare(
         `INSERT INTO inventory_items
           (location_id, item_name, sku, category, quantity, unit, min_stock,
-           batch_no, supplier, expiry_date, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           batch_no, supplier, expiry_date, received_date, unit_cost, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         target.id, item.item_name, item.sku, item.category, moveQty, item.unit,
-        item.min_stock, item.batch_no, item.supplier, item.expiry_date, item.notes, ts, ts
+        item.min_stock, item.batch_no, item.supplier, item.expiry_date,
+        effectiveReceivedDate(item), Number(item.unit_cost || 0), item.notes, item.created_at || ts, ts
       )
     );
   }
@@ -1049,6 +1257,8 @@ async function handleImportCsv(db, body) {
   const cBatch = col("batch_no", "batch", "lot");
   const cSup = col("supplier", "vendor");
   const cExp = col("expiry_date", "expiry");
+  const cRec = col("received_date", "received", "inward_date", "inward", "stock_in_date", "date");
+  const cCost = col("unit_cost", "cost", "rate", "price");
   const cNotes = col("notes", "remarks", "remark");
 
   // Preload norm_code -> {id, location_code} map in ONE fast query!
@@ -1090,14 +1300,16 @@ async function handleImportCsv(db, body) {
     }
     const sku = g(cSku);
     const notes = g(cNotes);
+    const recDate = sanitizeDateInput(g(cRec), todayIso());
+    const unitCost = Math.max(0, Number(g(cCost) || 0) || 0);
 
     stmts.push(
       db.prepare(
         `INSERT INTO inventory_items
           (location_id, item_name, sku, category, quantity, unit, min_stock,
-           batch_no, supplier, expiry_date, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(loc.id, itemName, sku, g(cCat), qty, g(cUnit) || "pcs", minStock, g(cBatch), g(cSup), g(cExp), notes, ts, ts),
+           batch_no, supplier, expiry_date, received_date, unit_cost, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(loc.id, itemName, sku, g(cCat), qty, g(cUnit) || "pcs", minStock, g(cBatch), g(cSup), g(cExp), recDate, unitCost, notes, ts, ts),
       movementStmt(db, {
         location_id: loc.id,
         location_code: loc.location_code,
@@ -1181,16 +1393,25 @@ async function handleSeedSample(db) {
   const stmts = [];
   let inserted = 0;
 
+  let idx = 0;
   for (const [locCode, name, sku, cat, qty, unit, minS, batch, supplier] of samples) {
     const loc = locMap.get(normalizeCode(locCode));
     if (!loc) continue;
+    // Stagger received_date so FIFO picking order is immediately demonstrable
+    const daysAgo = name === "Hex Bolt M10×40 (SS)" && locCode.startsWith("A")
+      ? 68
+      : name === "Hex Bolt M10×40 (SS)" && locCode.startsWith("F")
+        ? 11
+        : (samples.length - idx) * 2 + 1;
+    const recDate = dateDaysAgo(daysAgo);
+    idx++;
     stmts.push(
       db.prepare(
         `INSERT INTO inventory_items
           (location_id, item_name, sku, category, quantity, unit, min_stock,
-           batch_no, supplier, expiry_date, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Sample inventory item', ?, ?)`
-      ).bind(loc.id, name, sku, cat, qty, unit, minS, batch, supplier, ts, ts),
+           batch_no, supplier, expiry_date, received_date, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'Sample inventory item', ?, ?)`
+      ).bind(loc.id, name, sku, cat, qty, unit, minS, batch, supplier, recDate, ts, ts),
       movementStmt(db, {
         location_id: loc.id,
         location_code: loc.location_code,
@@ -1211,6 +1432,346 @@ async function handleSeedSample(db) {
 
   await db.batch(stmts);
   return { inserted, message: `Loaded ${inserted} sample items across rows A–H.` };
+}
+
+async function handleFifoItems(db) {
+  const settings = await getSettings(db);
+  const policy = settings.rotation_policy || "fifo";
+  const { results } = await db
+    .prepare(
+      `SELECT i.*, l.location_code, l.row_code, l.section_code, l.bay_no, l.floor_no, l.position
+       FROM inventory_items i JOIN locations l ON l.id = i.location_id
+       WHERE i.quantity > 0`
+    )
+    .all();
+
+  const grouped = new Map();
+  for (const r of results || []) {
+    const key = itemGroupKey(r.item_name, r.sku);
+    const recDate = effectiveReceivedDate(r);
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        item_key: key,
+        item_name: r.item_name,
+        sku: r.sku || "",
+        category: r.category || "",
+        unit: r.unit || "pcs",
+        total_qty: 0,
+        total_value: 0,
+        batch_count: 0,
+        batches: [],
+      });
+    }
+    const g = grouped.get(key);
+    const qty = Number(r.quantity || 0);
+    const cost = Number(r.unit_cost || 0);
+    g.total_qty = round3(g.total_qty + qty);
+    g.total_value = round2(g.total_value + qty * cost);
+    g.batch_count += 1;
+    g.batches.push({ ...r, received_date: recDate });
+  }
+
+  const items = [];
+  for (const g of grouped.values()) {
+    g.batches.sort((a, b) => fifoCompare(a, b, policy));
+    const oldest = g.batches[0];
+    items.push({
+      item_key: g.item_key,
+      item_name: g.item_name,
+      sku: g.sku,
+      category: g.category,
+      unit: g.unit,
+      total_qty: g.total_qty,
+      total_value: g.total_value,
+      batch_count: g.batch_count,
+      oldest_received_date: oldest.received_date,
+      oldest_expiry_date: oldest.expiry_date || "",
+      oldest_age_days: calcAgeDays(oldest.received_date),
+      oldest_location_code: oldest.location_code,
+      oldest_batch_no: oldest.batch_no || "",
+    });
+  }
+
+  items.sort((a, b) => b.oldest_age_days - a.oldest_age_days || a.item_name.localeCompare(b.item_name));
+  return { items, rotation_policy: policy, fifo_mode: settings.fifo_mode, currency_symbol: settings.currency_symbol };
+}
+
+async function computeFifoPlan(db, itemName, sku, reqQty) {
+  const settings = await getSettings(db);
+  const policy = settings.rotation_policy || "fifo";
+  const { results } = await db
+    .prepare(
+      `SELECT i.*, l.location_code, l.row_code, l.section_code, l.bay_no, l.floor_no, l.position
+       FROM inventory_items i JOIN locations l ON l.id = i.location_id
+       WHERE LOWER(TRIM(i.item_name)) = LOWER(TRIM(?))
+         AND LOWER(TRIM(COALESCE(i.sku, ''))) = LOWER(TRIM(?))
+         AND i.quantity > 0`
+    )
+    .bind(itemName, sku || "")
+    .all();
+
+  const sorted = (results || []).sort((a, b) => fifoCompare(a, b, policy));
+  const totalAvailable = round3(sorted.reduce((s, r) => s + Number(r.quantity || 0), 0));
+  const totalOnHandValue = round2(sorted.reduce((s, r) => s + Number(r.quantity || 0) * Number(r.unit_cost || 0), 0));
+  let remainingToPick = Math.max(0, Number(reqQty || 0));
+
+  const batches = sorted.map((b, idx) => {
+    const recDate = effectiveReceivedDate(b);
+    const avail = Number(b.quantity || 0);
+    const unitCost = Number(b.unit_cost || 0);
+    const pick = remainingToPick > 0 ? Math.min(avail, remainingToPick) : 0;
+    remainingToPick = round3(Math.max(0, remainingToPick - pick));
+    const after = round3(avail - pick);
+    return {
+      item_id: b.id,
+      location_id: b.location_id,
+      location_code: b.location_code,
+      row_code: b.row_code,
+      bay_no: b.bay_no,
+      floor_no: b.floor_no,
+      position: b.position,
+      item_name: b.item_name,
+      sku: b.sku || "",
+      unit: b.unit || "pcs",
+      batch_no: b.batch_no || "",
+      supplier: b.supplier || "",
+      received_date: recDate,
+      expiry_date: b.expiry_date || "",
+      age_days: calcAgeDays(recDate),
+      unit_cost: round2(unitCost),
+      pick_cost: round2(pick * unitCost),
+      available_qty: avail,
+      pick_qty: round3(pick),
+      remaining_after: after,
+      empties_bin: pick > 0 && after === 0,
+      fifo_rank: idx + 1,
+    };
+  });
+
+  const picks = batches.filter((x) => x.pick_qty > 0);
+  const totalDispatchCost = round2(picks.reduce((s, x) => s + x.pick_cost, 0));
+
+  return {
+    item_name: sorted[0]?.item_name || itemName,
+    sku: sorted[0]?.sku || sku || "",
+    unit: sorted[0]?.unit || "pcs",
+    rotation_policy: policy,
+    currency_symbol: settings.currency_symbol || "₹",
+    requested_qty: round3(reqQty || 0),
+    total_available: totalAvailable,
+    total_on_hand_value: totalOnHandValue,
+    dispatch_cost: totalDispatchCost,
+    sufficient: Number(reqQty || 0) <= totalAvailable + 1e-9,
+    shortfall: round3(Math.max(0, Number(reqQty || 0) - totalAvailable)),
+    remaining_total: round3(Math.max(0, totalAvailable - Number(reqQty || 0))),
+    batches,
+    picks,
+  };
+}
+
+async function handleFifoDispatch(db, body) {
+  let itemName = String(body.item_name || "").trim();
+  let sku = String(body.sku || "").trim();
+  if (!itemName && body.item_key) {
+    const parts = String(body.item_key).split("||");
+    itemName = parts[0] || "";
+    sku = parts[1] || "";
+  }
+  if (!itemName) throw new Error("Item name is required");
+  const qty = Number(body.quantity || 0);
+  if (!Number.isFinite(qty) || qty <= 0) throw new Error("Dispatch quantity must be greater than 0");
+
+  const plan = await computeFifoPlan(db, itemName, sku, qty);
+  if (plan.batches.length === 0) throw new Error("No available stock found for this item");
+  if (!plan.sufficient) {
+    throw new Error(`Insufficient stock: requested ${qty} ${plan.unit}, only ${plan.total_available} ${plan.unit} available`);
+  }
+
+  const removeIfZero = body.remove_if_zero !== false;
+  const tag = plan.rotation_policy === "fefo" ? "[FEFO]" : "[FIFO]";
+  const rawRef = String(body.reference || "").trim();
+  const reference = rawRef ? `${tag} ${rawRef}` : tag;
+  const operator = String(body.operator || "").trim();
+  const notes = String(body.notes || "").trim();
+  const ts = nowIso();
+  const stmts = [];
+
+  for (const p of plan.picks) {
+    if (p.empties_bin && removeIfZero) {
+      stmts.push(db.prepare("DELETE FROM inventory_items WHERE id = ?").bind(p.item_id));
+    } else {
+      stmts.push(db.prepare("UPDATE inventory_items SET quantity = ?, updated_at = ? WHERE id = ?").bind(p.remaining_after, ts, p.item_id));
+    }
+    const costNote = p.unit_cost > 0 ? ` · Cost: ${plan.currency_symbol}${p.pick_cost}` : "";
+    stmts.push(
+      movementStmt(db, {
+        location_id: p.location_id,
+        location_code: p.location_code,
+        item_id: p.item_id,
+        item_name: p.item_name,
+        sku: p.sku,
+        action: "STOCK_OUT",
+        qty_change: -p.pick_qty,
+        qty_before: p.available_qty,
+        qty_after: p.remaining_after,
+        reference,
+        operator,
+        notes: (notes || `${plan.rotation_policy.toUpperCase()} #${p.fifo_rank} (Received ${p.received_date})`) + costNote,
+      })
+    );
+  }
+
+  await db.batch(stmts);
+  return {
+    ok: true,
+    item_name: plan.item_name,
+    sku: plan.sku,
+    unit: plan.unit,
+    rotation_policy: plan.rotation_policy,
+    currency_symbol: plan.currency_symbol,
+    dispatched_qty: qty,
+    dispatch_cost: plan.dispatch_cost,
+    remaining_total: plan.remaining_total,
+    reference,
+    operator,
+    dispatched_at: ts,
+    picks: plan.picks,
+  };
+}
+
+async function handleFifoAging(db, bucketFilter = "all") {
+  const settings = await getSettings(db);
+  const { results } = await db
+    .prepare(
+      `SELECT i.*, l.location_code, l.row_code, l.bay_no, l.floor_no, l.position
+       FROM inventory_items i JOIN locations l ON l.id = i.location_id
+       WHERE i.quantity > 0`
+    )
+    .all();
+
+  const buckets = {
+    "0-30": { key: "0-30", label: "0–30 Days (Fresh)", batches: 0, units: 0, value: 0 },
+    "31-60": { key: "31-60", label: "31–60 Days", batches: 0, units: 0, value: 0 },
+    "61-90": { key: "61-90", label: "61–90 Days (Slow)", batches: 0, units: 0, value: 0 },
+    "90+": { key: "90+", label: "90+ Days (Critical)", batches: 0, units: 0, value: 0 },
+  };
+
+  let totalValue = 0;
+  let totalUnits = 0;
+  let expiringSoon = 0;
+  const rows = [];
+
+  for (const r of results || []) {
+    const recDate = effectiveReceivedDate(r);
+    const age = calcAgeDays(recDate);
+    const bKey = agingBucket(age);
+    const qty = Number(r.quantity || 0);
+    const uCost = Number(r.unit_cost || 0);
+    const val = round2(qty * uCost);
+    buckets[bKey].batches += 1;
+    buckets[bKey].units = round3(buckets[bKey].units + qty);
+    buckets[bKey].value = round2(buckets[bKey].value + val);
+    totalUnits = round3(totalUnits + qty);
+    totalValue = round2(totalValue + val);
+
+    let daysToExpiry = null;
+    if (r.expiry_date && /^\d{4}-\d{2}-\d{2}$/.test(r.expiry_date)) {
+      daysToExpiry = Math.round((Date.parse(`${r.expiry_date}T00:00:00Z`) - Date.parse(`${todayIso()}T00:00:00Z`)) / 86400000);
+      if (daysToExpiry <= 30) expiringSoon += 1;
+    }
+
+    rows.push({
+      item_id: r.id,
+      item_name: r.item_name,
+      sku: r.sku || "",
+      category: r.category || "",
+      location_code: r.location_code,
+      batch_no: r.batch_no || "",
+      supplier: r.supplier || "",
+      quantity: qty,
+      unit: r.unit || "pcs",
+      unit_cost: round2(uCost),
+      total_value: val,
+      received_date: recDate,
+      expiry_date: r.expiry_date || "",
+      days_to_expiry: daysToExpiry,
+      age_days: age,
+      bucket: bKey,
+      is_slow_moving: age >= settings.slow_moving_days,
+    });
+  }
+
+  rows.sort((a, b) => b.age_days - a.age_days || a.item_name.localeCompare(b.item_name));
+  const filtered =
+    bucketFilter === "slow"
+      ? rows.filter((r) => r.is_slow_moving)
+      : bucketFilter && bucketFilter !== "all"
+        ? rows.filter((r) => r.bucket === bucketFilter)
+        : rows;
+
+  return {
+    currency_symbol: settings.currency_symbol,
+    slow_moving_days: settings.slow_moving_days,
+    total_batches: rows.length,
+    total_units: totalUnits,
+    total_value: totalValue,
+    expiring_soon: expiringSoon,
+    buckets: Object.values(buckets),
+    batches: filtered,
+  };
+}
+
+async function handleFifoAudit(db) {
+  const settings = await getSettings(db);
+  const { results } = await db
+    .prepare("SELECT * FROM movements WHERE action = 'STOCK_OUT' ORDER BY id DESC LIMIT 300")
+    .all();
+
+  const outRows = results || [];
+  let compliant = 0;
+  let overrides = 0;
+  let manual = 0;
+  const exceptions = [];
+  const fifoDispatches = [];
+
+  for (const m of outRows) {
+    const ref = String(m.reference || "");
+    if (ref.includes("[FIFO OVERRIDE]")) {
+      overrides += 1;
+      exceptions.push(m);
+    } else if (ref.includes("[FIFO]") || ref.includes("[FEFO]")) {
+      compliant += 1;
+      fifoDispatches.push(m);
+    } else {
+      manual += 1;
+    }
+  }
+
+  const tracked = compliant + overrides;
+  const compliancePct = tracked > 0 ? Math.round((compliant / tracked) * 1000) / 10 : 100;
+
+  return {
+    fifo_mode: settings.fifo_mode,
+    rotation_policy: settings.rotation_policy,
+    total_stock_outs: outRows.length,
+    compliant_count: compliant,
+    override_count: overrides,
+    legacy_manual_count: manual,
+    compliance_pct: compliancePct,
+    exceptions: exceptions.slice(0, 50),
+    recent_fifo: fifoDispatches.slice(0, 50),
+  };
+}
+
+async function handleNextLot(db) {
+  const stamp = todayIso().replace(/-/g, "");
+  const prefix = `LOT-${stamp}-`;
+  const row = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM inventory_items WHERE batch_no LIKE ?")
+    .bind(`${prefix}%`)
+    .first();
+  const nextSeq = String((row?.cnt || 0) + 1).padStart(3, "0");
+  return { lot_no: `${prefix}${nextSeq}` };
 }
 
 async function handleExportBackupJson(db) {
@@ -1283,6 +1844,22 @@ export default {
         }
 
         if (path === "/api/items") return jsonResp(await handleItemsCatalog(db, sp));
+        if (path === "/api/fifo/items") return jsonResp(await handleFifoItems(db));
+        if (path === "/api/fifo/aging") return jsonResp(await handleFifoAging(db, sp.get("bucket") || "all"));
+        if (path === "/api/fifo/audit") return jsonResp(await handleFifoAudit(db));
+        if (path === "/api/fifo/next-lot") return jsonResp(await handleNextLot(db));
+        if (path === "/api/fifo/preview") {
+          let itemName = (sp.get("item_name") || "").trim();
+          let sku = (sp.get("sku") || "").trim();
+          if (!itemName && sp.get("item_key")) {
+            const parts = sp.get("item_key").split("||");
+            itemName = parts[0] || "";
+            sku = parts[1] || "";
+          }
+          const qty = Number(sp.get("qty") || 0);
+          if (!itemName) return errResp("item_name or item_key is required", 400);
+          return jsonResp(await computeFifoPlan(db, itemName, sku, qty));
+        }
 
         if (path === "/api/movements") {
           const action = (sp.get("action") || "").trim().toUpperCase();
@@ -1314,7 +1891,9 @@ export default {
               `SELECT l.location_code, l.row_code, l.section_code, l.bay_no, l.floor_no,
                       CASE WHEN l.floor_no >= ? THEN 'Mezzanine' ELSE 'Ground' END AS zone,
                       l.position, i.item_name, i.sku, i.category, i.quantity, i.unit,
-                      i.min_stock, i.batch_no, i.supplier, i.expiry_date, i.notes, i.updated_at
+                      i.min_stock, i.batch_no, i.supplier, i.expiry_date,
+                      COALESCE(NULLIF(i.received_date, ''), SUBSTR(i.created_at, 1, 10)) AS received_date,
+                      i.notes, i.updated_at
                FROM inventory_items i JOIN locations l ON l.id = i.location_id
                ORDER BY l.row_code, l.serial_no,
                         CASE l.position WHEN 'L' THEN 1 WHEN 'M' THEN 2 ELSE 3 END, i.item_name`
@@ -1324,14 +1903,15 @@ export default {
           const headers = [
             "Location Code", "Row", "Section", "Bay", "Floor", "Zone", "Position",
             "Item Name", "SKU", "Category", "Quantity", "Unit", "Min Stock",
-            "Batch No", "Supplier", "Expiry Date", "Notes", "Updated At",
+            "Batch No", "Supplier", "Expiry Date", "Received Date", "Age (Days)", "Notes", "Updated At",
           ];
           const csv = toCsv(
             headers,
             (results || []).map((r) => [
               r.location_code, r.row_code, r.section_code, r.bay_no, r.floor_no, r.zone,
               r.position, r.item_name, r.sku, r.category, r.quantity, r.unit,
-              r.min_stock, r.batch_no, r.supplier, r.expiry_date, r.notes, r.updated_at,
+              r.min_stock, r.batch_no, r.supplier, r.expiry_date, r.received_date,
+              calcAgeDays(r.received_date), r.notes, r.updated_at,
             ])
           );
           return downloadResp(csv, `warehouse_inventory_${new Date().toISOString().slice(0, 10)}.csv`, "text/csv; charset=utf-8");
@@ -1374,10 +1954,23 @@ export default {
           return downloadResp(csv, `warehouse_movements_${new Date().toISOString().slice(0, 10)}.csv`, "text/csv; charset=utf-8");
         }
 
+        if (path === "/api/export/aging.csv") {
+          const aging = await handleFifoAging(db, "all");
+          const csv = toCsv(
+            ["Item Name", "SKU", "Category", "Location Code", "Batch No", "Supplier", "Quantity", "Unit", "Unit Cost", "Total Value", "Received Date", "Age (Days)", "Aging Bucket", "Expiry Date", "Slow Moving"],
+            aging.batches.map((b) => [
+              b.item_name, b.sku, b.category, b.location_code, b.batch_no, b.supplier,
+              b.quantity, b.unit, b.unit_cost, b.total_value, b.received_date,
+              b.age_days, b.bucket, b.expiry_date, b.is_slow_moving ? "YES" : "NO",
+            ])
+          );
+          return downloadResp(csv, `warehouse_fifo_aging_${todayIso()}.csv`, "text/csv; charset=utf-8");
+        }
+
         if (path === "/api/export/template.csv") {
           const csv = toCsv(
-            ["location_code", "item_name", "sku", "category", "quantity", "unit", "min_stock", "batch_no", "supplier", "notes"],
-            [["A - A20 - L", "MCB 32A Single Pole", "ELC-MCB-32", "Electrical", "50", "pcs", "10", "B-001", "Schneider", "Optional note"]]
+            ["location_code", "item_name", "sku", "category", "quantity", "unit", "min_stock", "batch_no", "supplier", "received_date", "expiry_date", "unit_cost", "notes"],
+            [["A - A20 - L", "MCB 32A Single Pole", "ELC-MCB-32", "Electrical", "50", "pcs", "10", "LOT-001", "Schneider", todayIso(), "", "245", "Optional note"]]
           );
           return downloadResp(csv, "warehouse_import_template.csv", "text/csv; charset=utf-8");
         }
@@ -1393,6 +1986,7 @@ export default {
       if (method === "POST") {
         const body = await request.json().catch(() => ({}));
         if (path === "/api/items") return jsonResp(await handleCreateItem(db, body), 201);
+        if (path === "/api/fifo/dispatch") return jsonResp(await handleFifoDispatch(db, body));
         if (path === "/api/items/move") {
           const res = await handleMoveItem(db, body);
           return res ? jsonResp(res) : errResp("Item not found", 404);
@@ -1400,7 +1994,12 @@ export default {
         const adjMatch = path.match(/^\/api\/items\/(\d+)\/adjust$/);
         if (adjMatch) {
           const res = await handleAdjustItem(db, parseInt(adjMatch[1], 10), body);
-          return res ? jsonResp(res) : errResp("Item not found", 404);
+          if (!res) return errResp("Item not found", 404);
+          if (res._status) {
+            const { _status, ...payload } = res;
+            return jsonResp(payload, _status);
+          }
+          return jsonResp(res);
         }
         if (path === "/api/import/csv") return jsonResp(await handleImportCsv(db, body));
         if (path === "/api/seed-sample") return jsonResp(await handleSeedSample(db));
@@ -1438,7 +2037,8 @@ export default {
         }
         if (path === "/api/settings") {
           const stmts = [];
-          for (const k of ["warehouse_name", "mezzanine_start_floor", "default_unit", "numbering_direction"]) {
+          const allowed = ["warehouse_name", "mezzanine_start_floor", "default_unit", "numbering_direction", "fifo_mode", "rotation_policy", "currency_symbol", "slow_moving_days"];
+          for (const k of allowed) {
             if (body[k] !== undefined && body[k] !== null) {
               let val = String(body[k]).trim();
               if (k === "mezzanine_start_floor") {
@@ -1446,8 +2046,19 @@ export default {
                 if (!Number.isFinite(n) || n < 1 || n > 10) throw new Error("Mezzanine start floor must be between 1 and 10");
                 val = String(n);
               }
+              if (k === "slow_moving_days") {
+                const n = parseInt(val, 10);
+                if (!Number.isFinite(n) || n < 1 || n > 3650) throw new Error("slow_moving_days must be between 1 and 3650");
+                val = String(n);
+              }
               if (k === "numbering_direction" && !["rtl", "ltr"].includes(val)) {
                 throw new Error("numbering_direction must be 'rtl' or 'ltr'");
+              }
+              if (k === "fifo_mode" && !["strict", "warn", "off"].includes(val)) {
+                throw new Error("fifo_mode must be 'strict', 'warn', or 'off'");
+              }
+              if (k === "rotation_policy" && !["fifo", "fefo"].includes(val)) {
+                throw new Error("rotation_policy must be 'fifo' or 'fefo'");
               }
               stmts.push(db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(k, val));
             }
