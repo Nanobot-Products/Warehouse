@@ -1,0 +1,13 @@
+CLOUDFLARE PAGES SETTINGS (STATIC SITE)
+
+Project type: Cloudflare Pages (NOT Workers)
+Framework preset: None
+Build command: leave blank
+Build output directory: .
+Root directory: / (repository root)
+Production branch: main (or your actual default branch)
+
+Do not enter: npx wrangler deploy
+
+Upload the CONTENTS of this folder to the ROOT of the GitHub repository.
+index.html, app.js and styles.css must be at the repository root.

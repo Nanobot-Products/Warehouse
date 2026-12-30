@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#14283f" />
+  <meta name="description" content="Simple rack-wise warehouse inventory and location management." />
+  <title>Nanobot | Warehouse Rack Manager</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark">N</div>
+    <div><div class="brand-name">NANOBOT</div><div class="brand-subtitle">WAREHOUSE RACK MANAGER</div></div>
+    <span class="local-tag">LOCAL INVENTORY</span>
+  </header>
+
+  <main class="page-shell">
+    <section class="welcome-row">
+      <div><p class="eyebrow">WAREHOUSE CONTROL</p><h1>Material & Location Register</h1><p class="muted">Track what is stored, and exactly where it is kept.</p></div>
+      <button id="addNewBtn" class="button primary">＋ Add material</button>
+    </section>
+
+    <section class="stats-grid" aria-label="Inventory summary">
+      <article class="stat-card"><span class="stat-label">Material entries</span><strong id="totalEntries">0</strong><span class="stat-note">Records in register</span></article>
+      <article class="stat-card"><span class="stat-label">Occupied locations</span><strong id="occupiedLocations">0</strong><span class="stat-note">Unique rack positions</span></article>
+      <article class="stat-card"><span class="stat-label">Total quantity</span><strong id="totalQuantity">0</strong><span class="stat-note">Sum of recorded quantities</span></article>
+      <article class="stat-card"><span class="stat-label">Rack rows used</span><strong id="rowsUsed">0 / 8</strong><span class="stat-note">Rows A through H</span></article>
+    </section>
+
+    <section class="panel location-panel">
+      <div class="section-heading"><div><p class="eyebrow">FIND A LOCATION</p><h2>Rack location filters</h2></div><button id="clearFiltersBtn" class="button subtle">Clear filters</button></div>
+      <div class="filter-grid">
+        <label>1. Rack row <select id="filterRow"><option value="">All rows (A–H)</option></select></label>
+        <label>2. Serial / section <select id="filterSerial"><option value="">All sections</option></select></label>
+        <label>3. Position <select id="filterSide"><option value="">All positions</option><option value="L">Left (L)</option><option value="M">Middle (M)</option><option value="R">Right (R)</option></select></label>
+        <label class="search-label">Search material <input id="searchInput" type="search" placeholder="Name, item code or remarks…" /></label>
+      </div>
+      <div class="location-preview"><span>Selected location</span><strong id="locationPreview">All locations</strong><span class="preview-help">Format: Row – Section – Position</span></div>
+    </section>
+
+    <section class="panel inventory-panel">
+      <div class="section-heading inventory-heading"><div><p class="eyebrow">WAREHOUSE REGISTER</p><h2>Stored materials <span id="resultCount" class="count-pill">0</span></h2></div><div class="action-group"><button id="importBtn" class="button subtle">Import CSV</button><button id="exportBtn" class="button secondary">↓ Export CSV</button><input id="importFile" type="file" accept=".csv,text/csv" hidden /></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Material / item code</th><th>Rack location</th><th>Quantity</th><th>Category</th><th>Remarks</th><th class="right">Actions</th></tr></thead><tbody id="inventoryBody"><tr><td colspan="6" class="empty-state">No materials added yet. Select “Add material” to create your first entry.</td></tr></tbody></table></div>
+      <p class="table-footnote">Tip: You can store more than one material entry at the same rack position.</p>
+    </section>
+
+    <section class="note-box"><strong>Location logic</strong><span>Rows A–H are fixed. Section numbers are flexible (1, 2, 3 … 20 …), and each section has L, M and R positions. For example: <b>A – A20 – L</b>.</span></section>
+    <footer>Nanobot Warehouse Rack Manager <span>·</span> Data is saved in this browser on this device.</footer>
+  </main>
+
+  <dialog id="materialDialog" class="material-dialog">
+    <form id="materialForm" method="dialog">
+      <div class="dialog-heading"><div><p class="eyebrow">INVENTORY ENTRY</p><h2 id="dialogTitle">Add material</h2></div><button type="button" id="closeDialogBtn" class="close-button" aria-label="Close">×</button></div>
+      <input id="recordId" type="hidden" />
+      <div class="form-grid">
+        <label class="full">Material name <input id="materialName" required maxlength="100" placeholder="e.g. SS 304 Sheet" /></label>
+        <label>Item code / SKU <input id="itemCode" maxlength="60" placeholder="e.g. RM-SS304-04" /></label>
+        <label>Quantity <input id="quantity" type="number" min="0" step="any" required placeholder="Enter quantity" /></label>
+        <label>Unit <select id="unit"><option>Nos</option><option>Kg</option><option>Boxes</option><option>Bundles</option><option>Metres</option><option>Litres</option><option>Other</option></select></label>
+        <label>Category <input id="category" maxlength="60" placeholder="e.g. Raw material" /></label>
+        <div class="full location-fields"><p class="field-title">Rack location</p><div class="form-grid three-col">
+          <label>Rack row<select id="entryRow" required></select></label>
+          <label>Section number<input id="entrySerial" type="number" min="1" step="1" required value="1" /></label>
+          <label>Position<select id="entrySide" required><option value="L">Left (L)</option><option value="M">Middle (M)</option><option value="R">Right (R)</option></select></label>
+        </div><div class="form-location-preview">Location code: <strong id="entryLocationPreview">A – A1 – L</strong></div></div>
+        <label class="full">Remarks <textarea id="remarks" rows="3" maxlength="300" placeholder="Optional notes…"></textarea></label>
+      </div>
+      <div class="dialog-actions"><button type="button" id="cancelBtn" class="button subtle">Cancel</button><button type="submit" class="button primary">Save material</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
