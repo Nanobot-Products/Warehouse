@@ -1,77 +1,47 @@
-# Nanobot Warehouse Rack Manager
+# RackTrack — Warehouse Rack Manager
 
-A lightweight static warehouse-location register for Nanobot's eight rack rows (A–H).
+Custom warehouse inventory & rack location management software built directly from your **rack photo** and **CAD floorplan blueprint**.
 
-## Warehouse location format
+## Exact Warehouse Layout (Built-In)
 
-Each storage position is identified by:
+- **8 Rows (`A` to `H`)** with **9 vertical floors** per bay:
+  - **Row A & H** (outer single racks): **16 bays** each (`5 + 5 + 6` blocks) → **144 sections** each (`A1–A144`, `H1–H144`)
+  - **Rows B, C, F & G** (double back-to-back racks): **15 bays** each (`5 + 5 + 5` blocks) → **135 sections** each
+  - **Rows D & E** (center double racks): **13 bays** each (`5 + 5 + 3` blocks) → **117 sections** each
+  - **Total Bays:** `118`
+  - **Total Rack Sections:** `1,062`
+  - **Total L / M / R Bin Locations:** `3,186`
+- **Numbering Rule (matching your annotated photo):**
+  - Bay 1 starts at bottom `A1`, goes up to `A9`
+  - Bay 2 starts from the bottom again to the **left side**: `A10` → `A18`
+  - Bay 3: `A19` → `A27` (so `A - A20 - L` is Row A, Bay 3, Floor 2, Left position)
+  - Each section is divided into **L** (Left), **M** (Middle), **R** (Right)
 
-1. **Rack row:** A, B, C, D, E, F, G or H.
-2. **Section:** a positive serial number (1, 2, 3 … 18, 19, 20 and onward). The app displays the row letter with the number, for example `A20`.
-3. **Position:** `L` (Left), `M` (Middle) or `R` (Right).
+## Two Ways to Run
 
-Example: `A – A20 – L` means Row A, Section A20, Left position.
+### 1. Cloudflare (Cloud — Workers + D1 SQLite + Static Assets)
+Access your warehouse from **any PC, tablet, or phone** on Cloudflare's free tier.
+See **[DEPLOY_CLOUDFLARE.md](DEPLOY_CLOUDFLARE.md)** for the full step-by-step guide (`wrangler.jsonc`, `src/worker.js`, `migrations/`).
 
-The section number is flexible, so you can enter A1, A18, A20 and future sections without changing the app.
+### 2. Local Offline (Windows PC — Python 3 + SQLite)
+Only **Python 3** is required (already installed on your PC). No internet connection or extra packages needed.
 
-## Features
+1. **Double-click** `Start_Warehouse.bat` — the server starts and opens **http://127.0.0.1:8080** in your browser.
+2. *(Or from terminal)*:
+   ```powershell
+   python server.py
+   ```
+3. To allow other computers/tablets on your warehouse Wi-Fi to access it:
+   ```powershell
+   $env:HOST="0.0.0.0"; python server.py
+   ```
 
-- Add, edit and delete material records.
-- Select/filter in the order rack row → section number → L/M/R position.
-- Search material name, item code, category and remarks.
-- Dashboard counts for records, occupied locations, total quantity and rows used.
-- CSV export for Excel and CSV import for bulk entry.
-- Responsive desktop, tablet and mobile layout.
-- No build tools, package installation, API key or `wrangler` command required.
+## Key Features
 
-## Run locally
-
-Open `index.html` in a modern browser.
-
-## Deploy on Cloudflare Pages using GitHub
-
-**Important:** This is a static website. Create a **Cloudflare Pages** project, not a Workers project. Do not use the Worker deploy command `npx wrangler deploy`.
-
-1. Push the contents of this folder to the root of a GitHub repository (for example, `Nanobot-Products/Warehouse`).
-2. In Cloudflare, open **Workers & Pages**.
-3. Choose **Create application** → **Pages** → **Connect to Git** (wording may appear as “Import an existing Git repository”).
-4. Authorize Cloudflare in GitHub and grant access to the repository you are deploying.
-5. Select the repository and production branch (normally `main`).
-6. Set the build configuration as follows:
-
-   | Cloudflare setting | Value |
-   |---|---|
-   | Framework preset | None |
-   | Build command | Leave empty (no build command) |
-   | Build output directory | `.` |
-   | Root directory (advanced) | `/` or leave at repository root |
-
-7. Click **Save and Deploy**.
-
-Cloudflare Pages should publish the site at a `*.pages.dev` address.
-
-### If the existing deployment says “npx wrangler deploy”
-
-That configuration is for a Worker deployment, not this static Pages site. Create a Pages project using the steps above. Do not try to fix a repository-cloning error by changing the website's JavaScript or CSS; cloning happens before the build starts.
-
-### If Cloudflare cannot fetch the GitHub repository
-
-- In GitHub, open **Settings → Applications → Installed GitHub Apps**.
-- Find **Cloudflare Workers and Pages** and open **Configure**.
-- Make sure the exact repository is included in the app's repository access.
-- In Cloudflare, reconnect/re-authorize the GitHub account if the repository is still not listed.
-- Confirm that the repository exists and the selected branch (for example `main`) is present.
-
-## CSV format
-
-CSV import supports these headings (case-insensitive):
-
-`Material name, Item code, Quantity, Unit, Category, Rack row, Section number, Position, Remarks`
-
-Required fields are material name, quantity, rack row, section number and position. Valid rack rows are A–H; valid positions are L, M and R.
-
-## Data-storage limitation
-
-This starter version stores records in browser local storage. Data is available only in the browser/device where it was entered; it does not synchronize between multiple users or computers. Export regular CSV backups.
-
-For a shared warehouse system across Basni and Boranada, connect the app to a central database and add user authentication before treating it as the official inventory record.
+- **Cascading Filter (`Row → Serial No → L / M / R`)** — on both the Dashboard Quick Finder and the **Find & Filter** tab (e.g. `A → A20 → L`).
+- **Visual Rack Elevation View (A–H)** — dark steel uprights, orange beams, wire-mesh shelf styling, `6.5'` cross-aisle breaks, Mezzanine deck divider, and Right-to-Left numbering matching your photo. Click any `L`, `M`, or `R` slot to inspect or edit.
+- **Top-Down Warehouse Floorplan Map** — exact `62' × 210.5'` layout including the Panel Room, aisles, and 9-floor cross-section with a live occupancy heatmap. Click any bay to jump straight into its rack elevation.
+- **Multiple Items per Bin + Full Audit Trail** — Stock In, Stock Out, Move between any two `Row - Serial - L/M/R` slots, Edit, Delete, Block/Unblock slots, low-stock alerts, and full movement history.
+- **Offline Printable Barcode Labels** — Code 39 labels (e.g. `A - A20 - L`) ready to print and stick onto the orange beams.
+- **Excel/CSV Import & Export + SQLite Backup** — all data lives safely in `data/warehouse.db`. Export full inventory, empty bins, or movement logs as Excel-ready CSV files, or bulk-import existing sheets.
+- **Configurable Mezzanine Split** — change which floor begins the Mezzanine level (default: Floors 1–5 Ground, Floors 6–9 Mezzanine) and numbering direction anytime in Settings.

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Warehouse Rack Manager — Rows A–H</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <span class="rack-upright"></span>
+          <span class="rack-beam"></span>
+          <span class="rack-beam"></span>
+          <span class="rack-beam"></span>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">RackTrack</div>
+          <div class="brand-sub" id="sidebar-warehouse-sub">A–H · 1,062 Sections</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="dashboard">
+          <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="lookup">
+          <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <span>Find &amp; Filter</span>
+        </button>
+        <button class="nav-item" data-view="rack">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 4v16M20 4v16M4 8h16M4 12h16M4 16h16M12 4v16"/></svg>
+          <span>Rack View (A–H)</span>
+        </button>
+        <button class="nav-item" data-view="floorplan">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M3 3h18v18H3zM7 6v12M11 6v12M15 6v12M19 6v12"/></svg>
+          <span>Floorplan Map</span>
+        </button>
+        <button class="nav-item" data-view="catalog">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>
+          <span>Items Catalog</span>
+        </button>
+        <button class="nav-item" data-view="movements">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
+          <span>Movement Log</span>
+        </button>
+        <button class="nav-item" data-view="tools">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>
+          <span>Labels / Import / Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="spec-chip">
+          <span class="spec-dot"></span>
+          <span>3,186 bins · 9 floors</span>
+        </div>
+        <div class="spec-hint">Format: <strong>A - A20 - L</strong></div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-wrap">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-btn" id="menu-btn" aria-label="Toggle menu">☰</button>
+          <div>
+            <h1 class="page-title" id="page-title">Warehouse Dashboard</h1>
+            <div class="page-subtitle" id="page-subtitle">8 rows (A–H) · Mezzanine racking · 1,062 sections · 3,186 L/M/R bins</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="global-search-box">
+            <svg viewBox="0 0 24 24" class="search-svg"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input type="text" id="global-search" placeholder="Search item, SKU, or location (e.g. A20, A-A20-L)..." autocomplete="off" />
+            <button class="search-clear hidden" id="global-search-clear" title="Clear search">×</button>
+          </div>
+          <button class="btn btn-primary" id="btn-quick-add">
+            <span>+ Add Stock</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Views Container -->
+      <main class="content" id="content">
+        <!-- DASHBOARD VIEW -->
+        <section class="view active" id="view-dashboard"></section>
+
+        <!-- LOOKUP / CASCADE FILTER VIEW -->
+        <section class="view" id="view-lookup"></section>
+
+        <!-- VISUAL RACK ELEVATION VIEW -->
+        <section class="view" id="view-rack"></section>
+
+        <!-- TOP-DOWN FLOORPLAN MAP VIEW -->
+        <section class="view" id="view-floorplan"></section>
+
+        <!-- ITEMS CATALOG VIEW -->
+        <section class="view" id="view-catalog"></section>
+
+        <!-- MOVEMENT LOG VIEW -->
+        <section class="view" id="view-movements"></section>
+
+        <!-- TOOLS (IMPORT / EXPORT / LABELS / SETTINGS) VIEW -->
+        <section class="view" id="view-tools"></section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-over Slot Inspector Drawer -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="drawer hidden" id="slot-drawer" aria-label="Rack slot details">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-eyebrow" id="drawer-eyebrow">RACK LOCATION</div>
+        <h2 class="drawer-title" id="drawer-title">A - A1 - L</h2>
+      </div>
+      <button class="icon-btn" id="drawer-close" title="Close (Esc)">×</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- General Modal (Quick Add Stock / Move Item / Edit Item / Adjust) -->
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal" id="modal">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-title">Add Stock</h3>
+        <button class="icon-btn" id="modal-close" title="Close">×</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Print Area (Hidden on screen, shown only when printing labels) -->
+  <div id="print-area" class="print-area"></div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/rack_view.js"></script>
+  <script src="/floorplan.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

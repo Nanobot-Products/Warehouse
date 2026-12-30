@@ -1,2 +1,20 @@
+# Dependencies & build output
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+
+# Local Python offline database & cache (do not upload personal stock data publicly)
+data/
+__pycache__/
+*.pyc
+*.db
+*.db-shm
+*.db-wal
+
+# Backups & temp files
+backup.sql
+*.log
 .DS_Store
 Thumbs.db

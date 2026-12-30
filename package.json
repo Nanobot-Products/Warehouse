@@ -1,0 +1,18 @@
+{
+  "name": "racktrack-warehouse",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Warehouse Rack Manager (Rows A-H, 1,062 sections, 3,186 L/M/R bins) on Cloudflare Workers + D1",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create racktrack-warehouse-db",
+    "db:migrate:local": "wrangler d1 migrations apply racktrack-warehouse-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply racktrack-warehouse-db --remote",
+    "db:backup": "wrangler d1 export racktrack-warehouse-db --remote --output=backup.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
