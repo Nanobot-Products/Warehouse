@@ -121,6 +121,7 @@
 
   function printLabelsForLocations(locations) {
     const area = $("#print-area");
+    area.classList.remove("print-slip-mode");
     area.innerHTML = locations
       .map(
         (l) => `
@@ -135,13 +136,73 @@
     setTimeout(() => window.print(), 100);
   }
 
+  function ageBadge(days) {
+    const d = Number(days || 0);
+    if (d <= 0) return `<span class="badge badge-green">Today</span>`;
+    if (d < 30) return `<span class="badge badge-blue">${d}d old</span>`;
+    if (d < 60) return `<span class="badge badge-amber">${d}d old</span>`;
+    return `<span class="badge badge-red">${d}d old</span>`;
+  }
+
+  function todayDateStr() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function printFifoPickSlip(dispatchResult) {
+    const area = $("#print-area");
+    const cur = dispatchResult.currency_symbol || STATE.settings.currency_symbol || "₹";
+    const modeLabel = (dispatchResult.rotation_policy || "fifo").toUpperCase();
+    area.classList.add("print-slip-mode");
+    area.innerHTML = `
+      <div class="fifo-slip-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:12px">
+          <div>
+            <div style="font-size:11px;font-weight:800;color:#ea580c;letter-spacing:.6px">${modeLabel} PICK SLIP — ${modeLabel === "FEFO" ? "FIRST EXPIRED, FIRST OUT" : "FIRST IN, FIRST OUT"}</div>
+            <h2 style="margin:2px 0;font-size:20px">${esc(dispatchResult.item_name)} ${dispatchResult.sku ? `(${esc(dispatchResult.sku)})` : ""}</h2>
+            <div style="font-size:12px;color:#475569">
+              Dispatched: <strong>${fmt(dispatchResult.dispatched_qty)} ${esc(dispatchResult.unit)}</strong>
+              ${dispatchResult.dispatch_cost > 0 ? ` · Value (COGS): <strong>${esc(cur)}${fmt(dispatchResult.dispatch_cost)}</strong>` : ""}
+              · Ref: <strong>${esc(dispatchResult.reference)}</strong>
+            </div>
+          </div>
+          <div style="text-align:right;font-size:12px">
+            <div><strong>${esc(dispatchResult.dispatched_at)}</strong></div>
+            <div>Operator: ${esc(dispatchResult.operator || "—")}</div>
+          </div>
+        </div>
+        <table class="data-table" style="font-size:12px">
+          <thead><tr><th>Pick #</th><th>Rack Location &amp; Barcode</th><th>Batch / Received</th><th>Age</th><th>Pick Qty</th><th>Left in Bin</th><th>Done</th></tr></thead>
+          <tbody>
+            ${dispatchResult.picks.map((p, idx) => `
+              <tr>
+                <td><strong>#${idx + 1}</strong></td>
+                <td>
+                  <div style="font-family:monospace;font-weight:900;font-size:13px">${esc(p.location_code)}</div>
+                  <div style="margin-top:2px">${makeBarcodeSvg(p.location_code.replace(/\s+/g, ""), 24)}</div>
+                </td>
+                <td><strong>${esc(p.batch_no || "—")}</strong><div style="font-size:11px;color:#475569">${esc(p.received_date)}${p.expiry_date ? ` · Exp: ${esc(p.expiry_date)}` : ""}</div></td>
+                <td>${p.age_days}d</td>
+                <td><strong>${fmt(p.pick_qty)} ${esc(p.unit)}</strong>${p.unit_cost > 0 ? `<div style="font-size:10.5px;color:#475569">${esc(cur)}${fmt(p.pick_cost)}</div>` : ""}</td>
+                <td>${fmt(p.remaining_after)} ${p.empties_bin ? "<strong>(EMPTY)</strong>" : ""}</td>
+                <td style="font-size:18px;text-align:center">☐</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+    setTimeout(() => window.print(), 100);
+  }
+
   // ---------- Navigation ----------
   const VIEW_TITLES = {
     dashboard: ["Warehouse Dashboard", "8 rows (A–H) · Mezzanine racking · 1,062 sections · 3,186 L/M/R bins"],
     lookup: ["Find & Filter Inventory", "Filter by Row (A–H) → Serial No (e.g. A20) → Position (L / M / R)"],
     rack: ["Visual Rack Elevation (A–H)", "Front rack view matching your warehouse layout — click any L / M / R slot"],
     floorplan: ["Warehouse Floorplan Map", "Exact 62' × 210.5' blueprint with live bay occupancy heatmap"],
-    catalog: ["Items Catalog", "Consolidated stock totals grouped by item name across all rows"],
+    catalog: ["Items Catalog (FIFO Order)", "Consolidated stock totals sorted oldest batch first across all rows"],
+    fifo: ["FIFO Stock Dispatch", "First-In, First-Out picker — automatically pulls from oldest received bins first"],
     movements: ["Movement Log", "Audit trail for Stock In, Stock Out, Moves, Adjustments & Imports"],
     tools: ["Labels, Import / Export & Settings", "Print barcode labels, bulk CSV upload, database backup & mezzanine config"],
   };
@@ -160,6 +221,7 @@
     else if (viewName === "rack") await renderRackView(extra);
     else if (viewName === "floorplan") await renderFloorplanView();
     else if (viewName === "catalog") await renderCatalog();
+    else if (viewName === "fifo") await renderFifoView(extra);
     else if (viewName === "movements") await renderMovements();
     else if (viewName === "tools") await renderTools();
   }
@@ -178,6 +240,7 @@
     else if (STATE.view === "rack") await loadRackData();
     else if (STATE.view === "floorplan") await renderFloorplanView();
     else if (STATE.view === "catalog") await renderCatalog();
+    else if (STATE.view === "fifo") await renderFifoView();
     else if (STATE.view === "movements") await renderMovements();
   }
 
@@ -354,6 +417,34 @@
           <div class="feed-list">${feedHtml}</div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Oldest Stock — FIFO Priority Queue</h3>
+            <div class="card-sub">Dispatch these oldest batches first (First-In, First-Out)</div>
+          </div>
+          <button class="btn btn-primary btn-sm" id="dash-go-fifo">Open FIFO Dispatch</button>
+        </div>
+        ${(ov.oldest_batches || []).length === 0
+          ? `<div class="empty-state" style="padding:16px">No stock stored yet.</div>`
+          : `<div class="table-wrap"><table class="data-table">
+              <thead><tr><th>Priority</th><th>Item</th><th>Location</th><th>Batch</th><th>Received Date</th><th>Age</th><th>Qty</th><th>Action</th></tr></thead>
+              <tbody>
+                ${(ov.oldest_batches || []).map((b, i) => `
+                  <tr>
+                    <td><span class="fifo-rank-badge ${i === 0 ? "first" : ""}">FIFO #${i + 1}</span></td>
+                    <td><strong>${esc(b.item_name)}</strong>${b.sku ? `<div style="font-size:11px;color:var(--muted)">${esc(b.sku)}</div>` : ""}</td>
+                    <td><span class="loc-pill" style="font-size:11px;padding:2px 6px" data-open-loc="${esc(b.location_code)}">${esc(b.location_code)}</span></td>
+                    <td>${esc(b.batch_no || "—")}</td>
+                    <td style="white-space:nowrap">${esc(b.received_date)}</td>
+                    <td>${ageBadge(b.age_days)}</td>
+                    <td><strong>${fmt(b.quantity)} ${esc(b.unit)}</strong></td>
+                    <td><button class="btn btn-dark btn-xs" data-fifo-item="${esc(b.item_name)}" data-fifo-sku="${esc(b.sku || "")}">− FIFO Out</button></td>
+                  </tr>`).join("")}
+              </tbody>
+            </table></div>`}
+      </div>
     `;
 
     // Bind quick cascade
@@ -394,6 +485,10 @@
     );
     $("#dash-go-map")?.addEventListener("click", () => switchView("floorplan"));
     $("#dash-go-log")?.addEventListener("click", () => switchView("movements"));
+    $("#dash-go-fifo")?.addEventListener("click", () => switchView("fifo"));
+    $$("[data-fifo-item]", container).forEach((el) =>
+      el.addEventListener("click", () => switchView("fifo", { item_name: el.dataset.fifoItem, sku: el.dataset.fifoSku }))
+    );
 
     $("#btn-load-sample")?.addEventListener("click", async () => {
       try {
@@ -827,9 +922,9 @@
         .map((it) => {
           const locs = it.placements
             .map(
-              (pl) => `<span class="loc-pill" style="margin:2px 4px 2px 0;font-size:11px;padding:2px 7px;${pl.is_low ? "border-left-color:#f59e0b;background:#451a03" : ""}"
-                data-open-loc="${esc(pl.location_code)}" title="Click to inspect ${esc(pl.location_code)}">
-                ${esc(pl.location_code)} · ${fmt(pl.quantity)}
+              (pl) => `<span class="loc-pill" style="margin:2px 4px 2px 0;font-size:11px;padding:2px 7px;${pl.fifo_rank === 1 ? "border-left-color:#22c55e;background:#0f172a" : pl.is_low ? "border-left-color:#f59e0b;background:#451a03" : ""}"
+                data-open-loc="${esc(pl.location_code)}" title="Received ${esc(pl.received_date)} (${pl.age_days}d old) — Click to inspect">
+                ${pl.fifo_rank === 1 ? "① " : ""}${esc(pl.location_code)} · ${fmt(pl.quantity)} (${esc(pl.received_date)})
               </span>`
             )
             .join("");
@@ -842,21 +937,26 @@
               <td><code>${esc(it.sku || "—")}</code></td>
               <td>${it.category ? `<span class="badge badge-slate">${esc(it.category)}</span>` : "—"}</td>
               <td><strong>${fmt(it.total_qty)} ${esc(it.unit)}</strong></td>
+              <td style="white-space:nowrap">${it.oldest_received_date ? `${esc(it.oldest_received_date)} ${ageBadge(it.oldest_age_days)}` : "—"}</td>
               <td>${locs}</td>
+              <td><button class="btn btn-dark btn-xs" data-fifo-item="${esc(it.item_name)}" data-fifo-sku="${esc(it.sku || "")}">− FIFO Out</button></td>
             </tr>`;
         })
         .join("");
 
       out.innerHTML = `
-        <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px"><strong>${data.items.length}</strong> unique item(s) across the warehouse</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px"><strong>${data.items.length}</strong> unique item(s) · Location pills sorted in <strong>FIFO order</strong> (<strong>①</strong> = oldest batch to pick first)</div>
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Item Name</th><th>SKU</th><th>Category</th><th>Total Qty</th><th>Exact Locations (click to inspect)</th></tr></thead>
+            <thead><tr><th>Item Name</th><th>SKU</th><th>Category</th><th>Total Qty</th><th>Oldest Batch</th><th>Locations (FIFO Order)</th><th>Dispatch</th></tr></thead>
             <tbody>${rowsHtml}</tbody>
           </table>
         </div>
       `;
       $$("[data-open-loc]", out).forEach((el) => el.addEventListener("click", () => openSlotDrawer(el.dataset.openLoc)));
+      $$("[data-fifo-item]", out).forEach((el) =>
+        el.addEventListener("click", () => switchView("fifo", { item_name: el.dataset.fifoItem, sku: el.dataset.fifoSku }))
+      );
     }
 
     let cdeb = null;
@@ -864,6 +964,383 @@
     $("#cat-filter").addEventListener("change", load);
     $("#cat-low").addEventListener("change", load);
     await load();
+  }
+
+  // ---------- FIFO CONTROL CENTER (DISPATCH + AGING + POLICY/AUDIT) ----------
+  async function renderFifoView(extra = {}) {
+    const container = $("#view-fifo");
+    const activeTab = extra.tab || STATE.fifoTab || "dispatch";
+    STATE.fifoTab = activeTab;
+    const polLabel = (STATE.settings.rotation_policy || "fifo").toUpperCase();
+    const modeLabel = (STATE.settings.fifo_mode || "strict").toUpperCase();
+
+    container.innerHTML = `
+      <div class="fifo-policy-banner">
+        <div>
+          Active Policy: <span class="badge badge-orange">${polLabel} (${polLabel === "FEFO" ? "Earliest Expiry First" : "Oldest Received First"})</span>
+          &nbsp;Enforcement: <span class="badge ${modeLabel === "STRICT" ? "badge-red" : modeLabel === "WARN" ? "badge-amber" : "badge-slate"}">${modeLabel}</span>
+        </div>
+        <button class="btn btn-sm btn-outline" id="fifo-goto-settings" style="background:#1e293b;color:#fff;border-color:#475569">⚙ Change Policy</button>
+      </div>
+      <div class="subtab-bar">
+        <button class="subtab-btn ${activeTab === "dispatch" ? "active" : ""}" data-fifo-tab="dispatch">1. Dispatch Pick Queue</button>
+        <button class="subtab-btn ${activeTab === "aging" ? "active" : ""}" data-fifo-tab="aging">2. Stock Aging &amp; Valuation</button>
+        <button class="subtab-btn ${activeTab === "audit" ? "active" : ""}" data-fifo-tab="audit">3. Compliance &amp; Audit</button>
+      </div>
+      <div id="fifo-tab-body"></div>
+    `;
+
+    $("#fifo-goto-settings").addEventListener("click", () => switchView("tools"));
+    $$("[data-fifo-tab]", container).forEach((b) =>
+      b.addEventListener("click", () => renderFifoView({ tab: b.dataset.fifoTab }))
+    );
+
+    const body = $("#fifo-tab-body");
+    if (activeTab === "aging") return await renderFifoAgingTab(body);
+    if (activeTab === "audit") return await renderFifoAuditTab(body);
+    return await renderFifoDispatchTab(body, extra);
+  }
+
+  async function renderFifoDispatchTab(container, extra = {}) {
+    const data = await api("/api/fifo/items");
+    const items = data.items || [];
+    const cur = data.currency_symbol || STATE.settings.currency_symbol || "₹";
+    const pol = (data.rotation_policy || "fifo").toUpperCase();
+
+    if (items.length === 0) {
+      container.innerHTML = `
+        <div class="card">
+          <div class="empty-state">
+            <h3>No stock available for ${pol} dispatch</h3>
+            <p>Add stock to your racks (or load sample data from the Dashboard) to start using ${pol} Dispatch.</p>
+            <button class="btn btn-primary" id="fifo-empty-add">+ Add Stock</button>
+          </div>
+        </div>
+      `;
+      $("#fifo-empty-add")?.addEventListener("click", () => openAddStockModal("A - A1 - L"));
+      return;
+    }
+
+    let preselectKey = items[0].item_key;
+    if (extra.item_name) {
+      const targetKey = `${String(extra.item_name).trim().toLowerCase()}||${String(extra.sku || "").trim().toLowerCase()}`;
+      if (items.some((x) => x.item_key === targetKey)) preselectKey = targetKey;
+    }
+
+    const opts = items
+      .map(
+        (x) => `<option value="${esc(x.item_key)}" ${x.item_key === preselectKey ? "selected" : ""}>
+          ${esc(x.item_name)}${x.sku ? ` (${esc(x.sku)})` : ""} — Avail: ${fmt(x.total_qty)} ${esc(x.unit)} · ${x.batch_count} bin(s) · Oldest: ${esc(x.oldest_received_date)} (${x.oldest_age_days}d)
+        </option>`
+      )
+      .join("");
+
+    container.innerHTML = `
+      <div class="cascade-panel">
+        <div class="cascade-title-row">
+          <div class="cascade-title">
+            ${pol} Stock Dispatch
+            <span class="cascade-badge">${pol === "FEFO" ? "First-Expired, First-Out" : "First-In, First-Out"}</span>
+          </div>
+          <span style="font-size:12px;color:#cbd5e1">Splits picks across bins automatically · Tracks exact batch cost (COGS)</span>
+        </div>
+        <div class="form-grid" style="grid-template-columns: 2fr 1fr 1.1fr 1fr; gap: 10px; align-items: end">
+          <div class="cascade-step">
+            <label>1. Select Item to Dispatch</label>
+            <select id="fifo-item-sel">${opts}</select>
+          </div>
+          <div class="cascade-step">
+            <label>2. Dispatch Quantity</label>
+            <input type="number" id="fifo-qty" step="any" min="0.001" value="10" placeholder="Enter qty..." />
+          </div>
+          <div class="cascade-step">
+            <label>Reference / Challan / Customer</label>
+            <input type="text" id="fifo-ref" placeholder="Optional" />
+          </div>
+          <div class="cascade-step">
+            <label>Operator</label>
+            <input type="text" id="fifo-op" placeholder="Who picked?" />
+          </div>
+        </div>
+      </div>
+
+      <div id="fifo-plan-box" class="card">
+        <div class="empty-state">Calculating ${pol} pick plan…</div>
+      </div>
+
+      <div id="fifo-last-receipt" class="hidden" style="margin-top:14px"></div>
+    `;
+
+    let lastPlan = null;
+    async function loadPlan() {
+      const box = $("#fifo-plan-box");
+      const key = $("#fifo-item-sel").value;
+      const qty = Number($("#fifo-qty").value || 0);
+      const selectedItem = items.find((x) => x.item_key === key);
+      if (!selectedItem) return;
+
+      const sp = new URLSearchParams({ item_name: selectedItem.item_name, sku: selectedItem.sku, qty: String(Math.max(0, qty)) });
+      const plan = await api(`/api/fifo/preview?${sp.toString()}`);
+      lastPlan = plan;
+
+      const warnHtml = !plan.sufficient && qty > 0
+        ? `<div class="fifo-alert-box" style="border-color:var(--red);background:var(--red-light);color:#7f1d1d">
+            <strong>Insufficient stock!</strong> Requested <strong>${fmt(qty)} ${esc(plan.unit)}</strong>, only <strong>${fmt(plan.total_available)} ${esc(plan.unit)}</strong> available (short by ${fmt(plan.shortfall)}).
+           </div>`
+        : "";
+
+      const rowsHtml = plan.batches
+        .map((b) => {
+          const isPick = b.pick_qty > 0;
+          return `
+            <div class="fifo-pick-row ${isPick ? "active-pick" : "untouched"}">
+              <div>
+                <span class="fifo-rank-badge ${b.fifo_rank === 1 ? "first" : ""}">${pol} #${b.fifo_rank}</span>
+                ${b.empties_bin ? `<div style="font-size:10px;font-weight:800;color:var(--red);margin-top:3px">EMPTIES BIN</div>` : ""}
+              </div>
+              <div>
+                <span class="loc-pill" data-open-loc="${esc(b.location_code)}">${esc(b.location_code)}</span>
+                <div style="font-size:11px;color:var(--muted);margin-top:3px">Bay ${b.bay_no} · Floor ${b.floor_no}${b.batch_no ? ` · Lot <strong>${esc(b.batch_no)}</strong>` : ""}</div>
+              </div>
+              <div>
+                <div style="font-size:12.5px;font-weight:700">${esc(b.received_date)}</div>
+                <div style="margin-top:2px">${ageBadge(b.age_days)}${b.expiry_date ? ` <span class="badge badge-slate">Exp ${esc(b.expiry_date)}</span>` : ""}</div>
+              </div>
+              <div>
+                <div style="font-size:11px;color:var(--muted)">Available${b.unit_cost > 0 ? ` · ${esc(cur)}${fmt(b.unit_cost)}/${esc(b.unit)}` : ""}</div>
+                <div style="font-weight:700">${fmt(b.available_qty)} ${esc(b.unit)}</div>
+              </div>
+              <div style="text-align:right">
+                ${isPick
+                  ? `<div style="font-size:11px;font-weight:700;color:var(--beam)">PICK NOW</div>
+                     <div style="font-size:18px;font-weight:900;color:var(--steel-950)">− ${fmt(b.pick_qty)} ${esc(b.unit)}</div>
+                     <div style="font-size:11px;color:var(--muted)">Left: ${fmt(b.remaining_after)}${b.pick_cost > 0 ? ` · ${esc(cur)}${fmt(b.pick_cost)}` : ""}</div>`
+                  : `<div style="font-size:12px;color:var(--muted)">Keep in rack</div>`}
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      box.innerHTML = `
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">${esc(plan.item_name)} ${plan.sku ? `<code style="font-size:12px;color:var(--muted)">${esc(plan.sku)}</code>` : ""}</h3>
+            <div class="card-sub">
+              Available: <strong>${fmt(plan.total_available)} ${esc(plan.unit)}</strong> (${plan.batches.length} batch${plan.batches.length === 1 ? "" : "es"})
+              · After: <strong>${fmt(plan.remaining_total)} ${esc(plan.unit)}</strong>
+              ${plan.dispatch_cost > 0 ? ` · Dispatch COGS: <strong style="color:var(--beam)">${esc(cur)}${fmt(plan.dispatch_cost)}</strong>` : ""}
+              ${plan.total_on_hand_value > 0 ? ` · Stock Value: <strong>${esc(cur)}${fmt(plan.total_on_hand_value)}</strong>` : ""}
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <label style="font-size:12px;display:flex;align-items:center;gap:5px;color:var(--steel-700)">
+              <input type="checkbox" id="fifo-rm-zero" checked /> Remove empty bins
+            </label>
+            <button class="btn btn-primary" id="fifo-confirm-btn" ${!plan.sufficient || qty <= 0 ? "disabled" : ""}>
+              Confirm ${pol} Dispatch (${plan.picks.length} bin${plan.picks.length === 1 ? "" : "s"})
+            </button>
+          </div>
+        </div>
+        ${warnHtml}
+        <div class="field" style="margin-bottom:10px;max-width:420px">
+          <label>Dispatch Notes (optional)</label>
+          <input type="text" id="fifo-notes" placeholder="e.g. Sent to Production Line 2" />
+        </div>
+        ${rowsHtml}
+      `;
+
+      $$("[data-open-loc]", box).forEach((el) => el.addEventListener("click", () => openSlotDrawer(el.dataset.openLoc)));
+      $("#fifo-confirm-btn")?.addEventListener("click", async () => {
+        if (!lastPlan || !lastPlan.sufficient) return;
+        try {
+          const res = await api("/api/fifo/dispatch", {
+            method: "POST",
+            body: JSON.stringify({
+              item_name: selectedItem.item_name,
+              sku: selectedItem.sku,
+              quantity: Number($("#fifo-qty").value),
+              reference: $("#fifo-ref").value.trim(),
+              operator: $("#fifo-op").value.trim(),
+              notes: $("#fifo-notes").value.trim(),
+              remove_if_zero: $("#fifo-rm-zero").checked,
+            }),
+          });
+          toast(`Dispatched ${fmt(res.dispatched_qty)} ${res.unit} using ${pol} (${res.picks.length} bin(s))`);
+
+          const rec = $("#fifo-last-receipt");
+          rec.classList.remove("hidden");
+          rec.innerHTML = `
+            <div class="card" style="border-left:5px solid var(--green)">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title" style="color:var(--green)">✓ ${pol} Dispatch Completed</h3>
+                  <div class="card-sub">${esc(res.item_name)} · Picked <strong>${fmt(res.dispatched_qty)} ${esc(res.unit)}</strong> across ${res.picks.length} bin(s)${res.dispatch_cost > 0 ? ` · COGS: <strong>${esc(cur)}${fmt(res.dispatch_cost)}</strong>` : ""} · Remaining: <strong>${fmt(res.remaining_total)} ${esc(res.unit)}</strong></div>
+                </div>
+                <button class="btn btn-dark btn-sm" id="btn-print-fifo-slip">🖨 Print Barcoded Pick Slip</button>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${res.picks.map((p, i) => `<span class="badge badge-green">#${i + 1} ${esc(p.location_code)}: −${fmt(p.pick_qty)} ${esc(p.unit)}${p.empties_bin ? " (EMPTY)" : ""}</span>`).join("")}
+              </div>
+            </div>
+          `;
+          $("#btn-print-fifo-slip").addEventListener("click", () => printFifoPickSlip(res));
+
+          const ov = await api("/api/overview");
+          STATE.overview = ov;
+          const refreshed = await api("/api/fifo/items");
+          if (refreshed.items.some((x) => x.item_key === key)) await loadPlan();
+          else await renderFifoDispatchTab(container);
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    }
+
+    let fdeb = null;
+    $("#fifo-item-sel").addEventListener("change", () => loadPlan());
+    $("#fifo-qty").addEventListener("input", () => { clearTimeout(fdeb); fdeb = setTimeout(loadPlan, 180); });
+    await loadPlan();
+  }
+
+  async function renderFifoAgingTab(container, selectedBucket = "all") {
+    const data = await api(`/api/fifo/aging?bucket=${encodeURIComponent(selectedBucket)}`);
+    const cur = data.currency_symbol || "₹";
+    const colors = { "0-30": "#16a34a", "31-60": "#2563eb", "61-90": "#d97706", "90+": "#dc2626" };
+
+    const bucketCards = data.buckets
+      .map(
+        (b) => `
+      <div class="aging-bucket-card ${selectedBucket === b.key ? "active" : ""}" data-bk="${b.key}" style="--bk-color:${colors[b.key]}">
+        <div class="kpi-label">${esc(b.label)}</div>
+        <div class="kpi-value" style="font-size:22px">${b.batches} <span style="font-size:12px;color:var(--muted);font-weight:600">batch${b.batches === 1 ? "" : "es"}</span></div>
+        <div class="kpi-meta">${fmt(b.units)} units${b.value > 0 ? ` · <strong>${esc(cur)}${fmt(b.value)}</strong>` : ""}</div>
+      </div>`
+      )
+      .join("");
+
+    const rowsHtml = data.batches.length === 0
+      ? `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px">No batches in this aging bucket.</td></tr>`
+      : data.batches
+          .map(
+            (b) => `
+        <tr>
+          <td><strong>${esc(b.item_name)}</strong>${b.sku ? `<div style="font-size:11px;color:var(--muted)">${esc(b.sku)}</div>` : ""}${b.is_slow_moving ? ` <span class="badge badge-red">SLOW</span>` : ""}</td>
+          <td><span class="loc-pill" style="font-size:11px;padding:2px 6px" data-open-loc="${esc(b.location_code)}">${esc(b.location_code)}</span></td>
+          <td>${esc(b.batch_no || "—")}</td>
+          <td style="white-space:nowrap">${esc(b.received_date)}</td>
+          <td>${ageBadge(b.age_days)}</td>
+          <td style="white-space:nowrap">${b.expiry_date ? `${esc(b.expiry_date)}${b.days_to_expiry !== null && b.days_to_expiry <= 30 ? ` <span class="badge badge-red">${b.days_to_expiry < 0 ? "EXPIRED" : `${b.days_to_expiry}d left`}</span>` : ""}` : "—"}</td>
+          <td><strong>${fmt(b.quantity)} ${esc(b.unit)}</strong></td>
+          <td>${b.total_value > 0 ? `<strong>${esc(cur)}${fmt(b.total_value)}</strong><div style="font-size:10.5px;color:var(--muted)">@${esc(cur)}${fmt(b.unit_cost)}</div>` : "—"}</td>
+          <td><button class="btn btn-dark btn-xs" data-fifo-item="${esc(b.item_name)}" data-fifo-sku="${esc(b.sku || "")}">− Out</button></td>
+        </tr>`
+          )
+          .join("");
+
+    container.innerHTML = `
+      <div class="aging-bucket-grid">${bucketCards}</div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Stock Aging &amp; FIFO Valuation Report</h3>
+            <div class="card-sub">
+              On-Hand: <strong>${fmt(data.total_units)}</strong> units across <strong>${data.total_batches}</strong> batches
+              ${data.total_value > 0 ? ` · Total Value: <strong>${esc(cur)}${fmt(data.total_value)}</strong>` : ""}
+              ${data.expiring_soon > 0 ? ` · <span class="badge badge-red">${data.expiring_soon} expiring ≤30d</span>` : ""}
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-sm ${selectedBucket === "all" ? "btn-dark" : "btn-outline"}" data-bk="all">All</button>
+            <button class="btn btn-sm ${selectedBucket === "slow" ? "btn-dark" : "btn-outline"}" data-bk="slow">Slow (${data.slow_moving_days}d+)</button>
+            <a class="btn btn-outline btn-sm" href="/api/export/aging.csv" download>⬇ Export Aging CSV</a>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Item</th><th>Location</th><th>Batch/Lot</th><th>Received</th><th>Age</th><th>Expiry</th><th>Qty</th><th>FIFO Value</th><th>Action</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $$("[data-bk]", container).forEach((el) => el.addEventListener("click", () => renderFifoAgingTab(container, el.dataset.bk)));
+    $$("[data-open-loc]", container).forEach((el) => el.addEventListener("click", () => openSlotDrawer(el.dataset.openLoc)));
+    $$("[data-fifo-item]", container).forEach((el) =>
+      el.addEventListener("click", () => renderFifoView({ tab: "dispatch", item_name: el.dataset.fifoItem, sku: el.dataset.fifoSku }))
+    );
+  }
+
+  async function renderFifoAuditTab(container) {
+    const data = await api("/api/fifo/audit");
+    const renderRows = (list) =>
+      list.length === 0
+        ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">No records yet.</td></tr>`
+        : list
+            .map(
+              (m) => `
+          <tr>
+            <td style="white-space:nowrap;font-size:12px">${esc(m.created_at)}</td>
+            <td><span class="loc-pill" style="font-size:11px;padding:2px 6px" data-open-loc="${esc(m.location_code)}">${esc(m.location_code)}</span></td>
+            <td><strong>${esc(m.item_name)}</strong></td>
+            <td style="font-weight:800;color:var(--red)">${fmt(m.qty_change)}</td>
+            <td>${esc(m.operator || "—")}</td>
+            <td style="font-size:12px">${esc(m.reference || "")} ${m.notes ? `<div style="color:var(--muted)">${esc(m.notes)}</div>` : ""}</td>
+          </tr>`
+            )
+            .join("");
+
+    container.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card" style="--kpi-color:${data.compliance_pct >= 90 ? "var(--green)" : "var(--amber)"}">
+          <div class="kpi-label">FIFO Compliance Score</div>
+          <div class="kpi-value">${data.compliance_pct}%</div>
+          <div class="kpi-meta">${data.compliant_count} compliant of ${data.compliant_count + data.override_count} tracked</div>
+        </div>
+        <div class="kpi-card" style="--kpi-color:var(--teal)">
+          <div class="kpi-label">Compliant FIFO/FEFO Picks</div>
+          <div class="kpi-value">${data.compliant_count}</div>
+          <div class="kpi-meta">Pulled oldest/earliest first</div>
+        </div>
+        <div class="kpi-card" style="--kpi-color:var(--red)">
+          <div class="kpi-label">FIFO Overrides</div>
+          <div class="kpi-value">${data.override_count}</div>
+          <div class="kpi-meta">Exceptions with reason logged</div>
+        </div>
+        <div class="kpi-card" style="--kpi-color:var(--steel-700)">
+          <div class="kpi-label">Total Stock Outs (Last 300)</div>
+          <div class="kpi-value">${data.total_stock_outs}</div>
+          <div class="kpi-meta">Policy: ${esc(data.fifo_mode.toUpperCase())} / ${esc(data.rotation_policy.toUpperCase())}</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title" style="color:var(--red)">FIFO Override Exceptions (${data.exceptions.length})</h3>
+            <div class="card-sub">Every time a newer batch was picked before an older batch</div>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Date &amp; Time</th><th>Location</th><th>Item</th><th>Qty</th><th>Operator</th><th>Ref &amp; Override Reason</th></tr></thead>
+          <tbody>${renderRows(data.exceptions)}</tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title" style="color:var(--green)">Recent Compliant FIFO / FEFO Dispatches (${data.recent_fifo.length})</h3>
+            <div class="card-sub">Verified oldest-first dispatches</div>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Date &amp; Time</th><th>Location</th><th>Item</th><th>Qty</th><th>Operator</th><th>Reference &amp; Batch</th></tr></thead>
+          <tbody>${renderRows(data.recent_fifo)}</tbody>
+        </table></div>
+      </div>
+    `;
+    $$("[data-open-loc]", container).forEach((el) => el.addEventListener("click", () => openSlotDrawer(el.dataset.openLoc)));
   }
 
   // ---------- MOVEMENT LOG VIEW ----------
@@ -1038,7 +1515,30 @@
             <label>Default Unit</label>
             <input type="text" id="set-unit" value="${esc(s.default_unit)}" placeholder="pcs, box, kg..." />
           </div>
-          <div class="field" style="justify-content:end">
+          <div class="field">
+            <label>FIFO Enforcement Policy</label>
+            <select id="set-fifo-mode">
+              <option value="strict" ${(s.fifo_mode || "strict") === "strict" ? "selected" : ""}>Strict (Block out-of-order picks unless override reason given)</option>
+              <option value="warn" ${s.fifo_mode === "warn" ? "selected" : ""}>Warn (Show advisory warning, allow override)</option>
+              <option value="off" ${s.fifo_mode === "off" ? "selected" : ""}>Off (Manual free picking)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Stock Rotation Method</label>
+            <select id="set-rotation">
+              <option value="fifo" ${(s.rotation_policy || "fifo") === "fifo" ? "selected" : ""}>FIFO — First-In, First-Out (Oldest Received Date)</option>
+              <option value="fefo" ${s.rotation_policy === "fefo" ? "selected" : ""}>FEFO — First-Expired, First-Out (Earliest Expiry Date)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Currency Symbol (Valuation / COGS)</label>
+            <input type="text" id="set-currency" value="${esc(s.currency_symbol || "₹")}" maxlength="4" style="width:100px" />
+          </div>
+          <div class="field">
+            <label>Slow-Moving Threshold (days)</label>
+            <input type="number" id="set-slow" min="1" max="3650" value="${Number(s.slow_moving_days || 60)}" />
+          </div>
+          <div class="field full" style="display:flex;justify-content:flex-start;margin-top:4px">
             <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
           </div>
         </div>
@@ -1113,6 +1613,10 @@
             mezzanine_start_floor: Number($("#set-mezz").value),
             numbering_direction: $("#set-dir").value,
             default_unit: $("#set-unit").value.trim() || "pcs",
+            fifo_mode: $("#set-fifo-mode").value,
+            rotation_policy: $("#set-rotation").value,
+            currency_symbol: $("#set-currency").value.trim() || "₹",
+            slow_moving_days: Number($("#set-slow").value || 60),
           }),
         });
         STATE.settings = updated;
@@ -1186,22 +1690,35 @@
         : loc.items
             .map((it) => {
               const isLow = Number(it.min_stock) > 0 && Number(it.quantity) <= Number(it.min_stock);
+              const fifoBadge = it.fifo_rank === 1 && it.fifo_total_batches > 1
+                ? `<span class="badge badge-green" style="margin-left:4px">FIFO #1 · PICK FIRST</span>`
+                : it.fifo_rank > 1
+                  ? `<span class="badge badge-slate" style="margin-left:4px">FIFO #${it.fifo_rank}</span>`
+                  : "";
+              const olderWarn = it.older_location_code
+                ? `<div class="fifo-alert-box" style="margin:6px 0 8px;padding:7px 9px;font-size:11.5px">
+                    ⚠ <strong>Older batch exists:</strong> <span class="loc-pill" style="font-size:10px;padding:1px 5px" data-sib="${esc(it.older_location_code)}">${esc(it.older_location_code)}</span>
+                    (received ${esc(it.older_received_date)}, ${fmt(it.older_qty)} ${esc(it.unit)}).
+                   </div>`
+                : "";
               return `
           <div class="item-card">
             <div class="item-card-top">
               <div>
-                <div class="item-card-name">${esc(it.item_name)} ${isLow ? `<span class="badge badge-amber">LOW</span>` : ""}</div>
+                <div class="item-card-name">${esc(it.item_name)} ${isLow ? `<span class="badge badge-amber">LOW</span>` : ""}${fifoBadge}</div>
                 ${it.sku ? `<div style="font-size:11.5px;color:var(--muted)">SKU: <code>${esc(it.sku)}</code></div>` : ""}
               </div>
               <div class="item-card-qty">${fmt(it.quantity)} ${esc(it.unit)}</div>
             </div>
             <div class="item-card-meta">
+              ${it.received_date ? `<span>Received: <strong>${esc(it.received_date)}</strong> ${ageBadge(it.age_days)}</span>` : ""}
               ${it.category ? `<span>Category: <strong>${esc(it.category)}</strong></span>` : ""}
               ${it.batch_no ? `<span>Batch: <strong>${esc(it.batch_no)}</strong></span>` : ""}
               ${it.supplier ? `<span>Supplier: <strong>${esc(it.supplier)}</strong></span>` : ""}
               ${it.min_stock > 0 ? `<span>Min: <strong>${fmt(it.min_stock)}</strong></span>` : ""}
               ${it.notes ? `<span>Note: ${esc(it.notes)}</span>` : ""}
             </div>
+            ${olderWarn}
             <div class="item-card-actions">
               <button class="btn btn-success btn-xs" data-in="${it.id}">+ In</button>
               <button class="btn btn-outline btn-xs" data-out="${it.id}">− Out</button>
@@ -1403,7 +1920,22 @@
           </div>
           <div class="field">
             <label>Batch / Lot No</label>
-            <input type="text" id="add-batch" placeholder="Optional" />
+            <div style="display:flex;gap:5px">
+              <input type="text" id="add-batch" placeholder="Optional" style="flex:1" />
+              <button type="button" class="btn btn-outline btn-sm" id="add-auto-lot" title="Generate unique lot ID">Auto</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Received Date (FIFO)</label>
+            <input type="date" id="add-received" value="${todayDateStr()}" />
+          </div>
+          <div class="field">
+            <label>Expiry Date (FEFO, optional)</label>
+            <input type="date" id="add-expiry" />
+          </div>
+          <div class="field">
+            <label>Unit Cost (${esc(STATE.settings.currency_symbol || "₹")}, optional)</label>
+            <input type="number" step="any" min="0" id="add-cost" value="0" placeholder="0" />
           </div>
           <div class="field">
             <label>Supplier / Vendor</label>
@@ -1427,6 +1959,12 @@
     );
     picker.bind();
     $("#m-cancel").addEventListener("click", closeModal);
+    $("#add-auto-lot").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/fifo/next-lot");
+        $("#add-batch").value = res.lot_no;
+      } catch (e) { toast(e.message, "error"); }
+    });
     $("#form-add-stock").addEventListener("submit", async (e) => {
       e.preventDefault();
       const locCode = picker.getCode();
@@ -1442,6 +1980,9 @@
             unit: $("#add-unit").value.trim() || "pcs",
             min_stock: Number($("#add-min").value || 0),
             batch_no: $("#add-batch").value.trim(),
+            received_date: $("#add-received").value,
+            expiry_date: $("#add-expiry").value,
+            unit_cost: Number($("#add-cost").value || 0),
             supplier: $("#add-supplier").value.trim(),
             operator: $("#add-operator").value.trim(),
             notes: $("#add-notes").value.trim(),
@@ -1459,12 +2000,33 @@
 
   function openAdjustModal(item, action, loc) {
     const isIn = action === "STOCK_IN";
+    const fifoMode = STATE.settings.fifo_mode || "strict";
+    const isViolation = !isIn && Boolean(item.older_location_code) && fifoMode !== "off";
+    const isStrictLock = isViolation && fifoMode === "strict";
+    const fifoWarn = isViolation
+      ? `<div class="fifo-alert-box" style="${isStrictLock ? "border-color:var(--red);background:var(--red-light);color:#7f1d1d" : ""}">
+          <strong>${isStrictLock ? "🔒 STRICT FIFO BLOCK:" : "⚠ FIFO Warning:"} Older stock exists!</strong><br/>
+          Location <strong>${esc(item.older_location_code)}</strong> was received on <strong>${esc(item.older_received_date)}</strong> (${fmt(item.older_qty)} ${esc(item.unit)} available).
+          For FIFO compliance, pick from there first.
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-dark btn-xs" id="adj-switch-fifo">Switch to FIFO Dispatch →</button>
+          </div>
+          <div style="margin-top:9px;padding-top:8px;border-top:1px dashed rgba(154,52,18,0.35)">
+            <label style="display:flex;align-items:center;gap:6px;font-weight:700;cursor:pointer">
+              <input type="checkbox" id="adj-override-chk" /> Override FIFO &amp; pick this newer batch anyway
+            </label>
+            <input type="text" id="adj-override-reason" placeholder="Required reason (e.g. Older lot damaged / customer requested batch)..." style="width:100%;margin-top:6px;padding:6px 8px;border-radius:6px;border:1px solid #cbd5e1;font-size:12px" disabled />
+          </div>
+        </div>`
+      : "";
     showModal(
       isIn ? `Stock In — ${item.item_name}` : `Stock Out — ${item.item_name}`,
       `
       <form id="form-adj">
+        ${fifoWarn}
         <div style="margin-bottom:12px;font-size:13px;color:var(--steel-700)">
           Location: <strong>${esc(loc.location_code)}</strong> · Current Qty: <strong>${fmt(item.quantity)} ${esc(item.unit)}</strong>
+          ${item.received_date ? ` · Received: <strong>${esc(item.received_date)}</strong>` : ""}
         </div>
         <div class="form-grid">
           <div class="field">
@@ -1493,6 +2055,22 @@
       `
     );
     $("#m-cancel").addEventListener("click", closeModal);
+    $("#adj-switch-fifo")?.addEventListener("click", () => {
+      closeModal();
+      closeSlotDrawer();
+      switchView("fifo", { tab: "dispatch", item_name: item.item_name, sku: item.sku || "" });
+    });
+    const ovChk = $("#adj-override-chk");
+    const ovReason = $("#adj-override-reason");
+    const adjSubmitBtn = $("#form-adj button[type='submit']");
+    if (isStrictLock && adjSubmitBtn) adjSubmitBtn.disabled = true;
+    ovChk?.addEventListener("change", () => {
+      if (ovReason) ovReason.disabled = !ovChk.checked;
+      if (isStrictLock && adjSubmitBtn) adjSubmitBtn.disabled = !(ovChk.checked && ovReason.value.trim().length > 0);
+    });
+    ovReason?.addEventListener("input", () => {
+      if (isStrictLock && adjSubmitBtn) adjSubmitBtn.disabled = !(ovChk.checked && ovReason.value.trim().length > 0);
+    });
     $("#form-adj").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -1505,6 +2083,8 @@
             operator: $("#adj-op").value.trim(),
             notes: $("#adj-notes").value.trim(),
             remove_if_zero: !isIn && $("#adj-rm")?.checked,
+            override_fifo: Boolean(ovChk?.checked),
+            override_reason: ovReason ? ovReason.value.trim() : "",
           }),
         });
         toast(`${isIn ? "Added" : "Removed"} ${$("#adj-amt").value} ${item.unit}`);
@@ -1611,7 +2191,19 @@
             <label>Batch No</label>
             <input type="text" id="ed-batch" value="${esc(item.batch_no)}" />
           </div>
-          <div class="field full">
+          <div class="field">
+            <label>Received Date (for FIFO)</label>
+            <input type="date" id="ed-received" value="${esc(item.received_date || todayDateStr())}" />
+          </div>
+          <div class="field">
+            <label>Expiry Date (FEFO)</label>
+            <input type="date" id="ed-expiry" value="${esc(item.expiry_date || "")}" />
+          </div>
+          <div class="field">
+            <label>Unit Cost (${esc(STATE.settings.currency_symbol || "₹")})</label>
+            <input type="number" step="any" min="0" id="ed-cost" value="${Number(item.unit_cost || 0)}" />
+          </div>
+          <div class="field">
             <label>Supplier</label>
             <input type="text" id="ed-supplier" value="${esc(item.supplier)}" />
           </div>
@@ -1641,6 +2233,9 @@
             unit: $("#ed-unit").value.trim() || "pcs",
             min_stock: Number($("#ed-min").value || 0),
             batch_no: $("#ed-batch").value.trim(),
+            received_date: $("#ed-received").value,
+            expiry_date: $("#ed-expiry").value,
+            unit_cost: Number($("#ed-cost").value || 0),
             supplier: $("#ed-supplier").value.trim(),
             notes: $("#ed-notes").value.trim(),
           }),
@@ -1664,6 +2259,7 @@
     $("#btn-quick-add").addEventListener("click", () =>
       openAddStockModal(STATE.drawerLocationCode || `${STATE.rack.row} - ${STATE.rack.row}1 - L`)
     );
+    $("#btn-quick-fifo")?.addEventListener("click", () => switchView("fifo"));
     $("#drawer-close").addEventListener("click", closeSlotDrawer);
     $("#drawer-backdrop").addEventListener("click", closeSlotDrawer);
     $("#modal-close").addEventListener("click", closeModal);
