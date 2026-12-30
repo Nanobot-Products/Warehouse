@@ -1,32 +1,23 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "racktrack-warehouse",
+  "name": "warehouse",
   "main": "src/worker.js",
   "compatibility_date": "2026-01-01",
   "observability": {
     "enabled": true
   },
-  // Static Assets serve index.html, styles.css, and JS directly from Cloudflare's edge CDN.
-  // Only /api/* requests invoke the Worker (saves requests & runs fast).
   "assets": {
     "directory": "./static",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
-  // Cloudflare D1 (Serverless SQLite) database binding.
-  // After running: npx wrangler d1 create racktrack-warehouse-db
-  // Paste your generated database_id below.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "racktrack-warehouse-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "75e9eae2-51b8-43db-9bd6-2a5377ba5ed7",
       "migrations_dir": "migrations"
     }
   ]
-  // Optional: To require a password on the whole app (if not using Cloudflare Access),
-  // do NOT put secrets here. Instead run:
-  //   npx wrangler secret put APP_PASSWORD
-  // (Optional username: npx wrangler secret put APP_USERNAME  — defaults to "admin")
 }
